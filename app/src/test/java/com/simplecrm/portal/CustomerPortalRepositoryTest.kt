@@ -6,11 +6,14 @@ import com.simplecrm.portal.data.integration.InternalCrmIntegrationGateway
 import com.simplecrm.portal.data.integration.InternalCrmOrderLine
 import com.simplecrm.portal.data.local.CompanyEntity
 import com.simplecrm.portal.data.local.CrmDatabase
+import com.simplecrm.portal.data.local.DataStoreB2bDraftStorage
 import com.simplecrm.portal.data.local.InMemorySessionStorage
 import com.simplecrm.portal.data.local.SupportCategories
 import com.simplecrm.portal.data.local.TransactionStatus
 import com.simplecrm.portal.data.local.UserRole
 import com.simplecrm.portal.data.repository.CustomerPortalRepository
+import com.simplecrm.portal.domain.B2bAddCompanyDraft
+import com.simplecrm.portal.domain.B2bPicDraft
 import com.simplecrm.portal.domain.DateRangeFilter
 import com.simplecrm.portal.domain.PortalResult
 import com.simplecrm.portal.domain.TransactionQueryFilter
@@ -778,5 +781,243 @@ class CustomerPortalRepositoryTest {
         assertEquals(TransactionStatus.SHIPPED, trackedAfterShip.orderStatus)
         assertEquals("MGN-COLD-9988", trackedAfterShip.shippingTrackingInfo)
     }
+
+    @Test
+    fun `b2b internal staff dapat membuat prospek multi-PIC, follow-up, dan konversi Jadikan Customer tanpa duplikasi`() = runTest {
+        repository.ensureCompanySeeded()
+        assertTrue(repository.login("#internal", "#internal") is PortalResult.Success)
+
+        val createdRes = repository.staffCreateB2bCompany(
+            com.simplecrm.portal.domain.B2bCompanyInput(
+                ptName = "PT Bintang Kuliner Nusantara",
+                brandName = "Bintang Catering",
+                industry = "Food & Beverage",
+                address = "Jl. Gatot Subroto Kav. 21",
+                city = "Jakarta Selatan",
+                country = "Indonesia",
+                website = "https://bintangcatering.co.id",
+                companyPhone = "0215551234",
+                companyEmail = "procurement@bintangcatering.co.id",
+                npwp = "01.234.567.8-901.000",
+                companySize = "50-200 karyawan",
+                leadSource = "Website Inquiry",
+                interestedProduct = "Magnum Classic Bulk 500 pcs",
+                businessNeeds = "Suplai dessert acara korporat bulanan",
+                estimatedValueIdr = 75_000_000.0,
+                cooperationNotes = "Butuh pengiriman cold-chain pagi",
+                assignedStaff = "#internal",
+                prospectStatus = com.simplecrm.portal.data.local.B2bProspectStatuses.NEW_LEAD,
+                initialCommunicationNote = "Telepon awal dengan tim procurement",
+                pics = listOf(
+                    com.simplecrm.portal.domain.B2bPicInput(
+                        fullName = "Andi Pratama",
+                        jobTitle = "Procurement Manager",
+                        department = "Purchasing",
+                        whatsappPhone = "081211112222",
+                        email = "andi@bintangcatering.co.id",
+                        relationshipNotes = "Pengambil keputusan utama",
+                        isPrimary = true
+                    ),
+                    com.simplecrm.portal.domain.B2bPicInput(
+                        fullName = "Sinta Dewi",
+                        jobTitle = "Event Coordinator",
+                        department = "Operations",
+                        whatsappPhone = "081233334444",
+                        email = "sinta@bintangcatering.co.id",
+                        relationshipNotes = "Koordinator pengiriman",
+                        isPrimary = false
+                    )
+                )
+            )
+        )
+        assertTrue(createdRes is PortalResult.Success)
+        val companyRecord = (createdRes as PortalResult.Success).data
+        assertEquals("Prospect", companyRecord.lifecycleStage)
+        assertFalse(companyRecord.isCustomer)
+        assertEquals(2, companyRecord.pics.size)
+
+        // Update prospect status & add follow-up
+        assertTrue(
+            repository.staffUpdateB2bProspectStatus(
+                companyRecord.id,
+                com.simplecrm.portal.data.local.B2bProspectStatuses.QUOTATION_SENT,
+                "Penawaran harga terkirim via email"
+            ) is PortalResult.Success
+        )
+        assertTrue(
+            repository.staffAddB2bActivity(
+                b2bCompanyId = companyRecord.id,
+                activityType = "Follow-up",
+                channel = "WhatsApp",
+                summary = "Konfirmasi persetujuan PO",
+                detail = "PIC menyetujui quotation",
+                followUpDaysOffset = 2
+            ) is PortalResult.Success
+        )
+
+        val beforeConvertList = repository.observeStaffB2bCompanies().first()
+        val countBefore = beforeConvertList.size
+
+        // Convert to Customer ("Jadikan Customer") -> same record ID, preserves PIC & history
+        val convertedRes = repository.staffConvertB2bProspectToCustomer(companyRecord.id)
+        assertTrue(convertedRes is PortalResult.Success)
+        val converted = (convertedRes as PortalResult.Success).data
+        assertEquals(companyRecord.id, converted.id)
+        assertTrue(converted.isCustomer)
+        assertEquals("Customer", converted.lifecycleStage)
+        assertEquals("#internal", converted.convertedBy)
+        assertNotNull(converted.convertedAt)
+        assertEquals(2, converted.pics.size)
+        assertTrue(converted.activities.size >= 3)
+
+        // No duplicate record created
+        val afterConvertList = repository.observeStaffB2bCompanies().first()
+        assertEquals(countBefore, afterConvertList.size)
+
+        // Double conversion MUST be rejected
+        val doubleConvert = repository.staffConvertB2bProspectToCustomer(companyRecord.id)
+        assertTrue(doubleConvert is PortalResult.Error)
+    }
+
+    @Test
+    fun `b2c automatic registration dari checkout mencegah duplikasi pelanggan dan menghitung loyalty`() = runTest {
+        val company = repository.ensureCompanySeeded()
+        val classic = repository.observeStoreProducts(company.id).first().first { it.sku == "MGN-CLS-01" }
+
+        // Checkout 1 for Dina (new customer auto-registered)
+        val order1 = (repository.placeOrder(
+            com.simplecrm.portal.domain.CheckoutFormRequest(
+                fullName = "Dina Kusuma",
+                email = "dina.b2c@example.com",
+                phone = "081800001111",
+                province = "DKI Jakarta",
+                city = "Jakarta Barat",
+                district = "Kembangan",
+                postalCode = "11610",
+                fullAddress = "Jl. Puri Indah No. 1",
+                notes = "",
+                lines = listOf(com.simplecrm.portal.domain.CheckoutLineRequest(classic.id, 1)),
+                clearCartOnSuccess = false
+            )
+        ) as PortalResult.Success).data
+
+        // Checkout 2 for same person matched via phone with different casing/spacing email
+        val order2 = (repository.placeOrder(
+            com.simplecrm.portal.domain.CheckoutFormRequest(
+                fullName = "Dina Kusuma",
+                email = "DINA.B2C@example.com",
+                phone = "0818-0000-1111",
+                province = "DKI Jakarta",
+                city = "Jakarta Barat",
+                district = "Kembangan",
+                postalCode = "11610",
+                fullAddress = "Jl. Puri Indah No. 1",
+                notes = "",
+                lines = listOf(com.simplecrm.portal.domain.CheckoutLineRequest(classic.id, 2)),
+                clearCartOnSuccess = false
+            )
+        ) as PortalResult.Success).data
+
+        // Login #internal -> inspect B2C CRM profiles & verify Admin verifies payment -> Bronze loyalty
+        assertTrue(repository.login("#internal", "#internal") is PortalResult.Success)
+        assertTrue(repository.staffConfirmVerifiedPayment(order1.id, "Transfer Bank", "REF-DINA-1") is PortalResult.Success)
+        assertTrue(repository.staffConfirmVerifiedPayment(order2.id, "Transfer Bank", "REF-DINA-2") is PortalResult.Success)
+
+        val b2cProfiles = repository.observeStaffB2cCustomers().first()
+        val dinaMatches = b2cProfiles.filter { it.email.equals("dina.b2c@example.com", ignoreCase = true) }
+        assertEquals(1, dinaMatches.size)
+        val dina = dinaMatches.first()
+        assertTrue(dina.customerCode.startsWith("CUST-B2C-"))
+        assertEquals(2, dina.paidOrderCount)
+        assertEquals(com.simplecrm.portal.domain.LoyaltyTier.BRONZE, dina.loyaltyTier)
+        assertEquals("Jakarta Barat", dina.city)
+    }
+
+    @Test
+    fun `draft Add Company B2B tersimpan di DataStore across reload dan otomatis terhapus saat submit`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val persistentStorage = DataStoreB2bDraftStorage(context)
+        persistentStorage.clearDraft()
+
+        val partialDraft = B2bAddCompanyDraft(
+            ptName = "PT Auto Save Nusantara",
+            city = "Semarang",
+            estimatedValueText = "45000000",
+            pics = listOf(
+                B2bPicDraft(
+                    fullName = "Bagus Pratama",
+                    whatsappPhone = "081399990000",
+                    isPrimary = true
+                )
+            ),
+            updatedAtEpochMs = fakeClockMs
+        )
+        persistentStorage.saveDraft(partialDraft)
+
+        // Simulate app/page reload with a fresh DataStoreB2bDraftStorage instance & repository
+        val reloadedStorage = DataStoreB2bDraftStorage(context)
+        val restored = reloadedStorage.getDraft()
+        assertNotNull(restored)
+        assertEquals("PT Auto Save Nusantara", restored!!.ptName)
+        assertEquals("Semarang", restored.city)
+        assertEquals("Bagus Pratama", restored.pics.first().fullName)
+
+        val repoWithPersistentDraft = CustomerPortalRepository(
+            database = database,
+            sessionStorage = sessionStorage,
+            b2bDraftStorage = reloadedStorage,
+            clock = { fakeClockMs }
+        )
+        repoWithPersistentDraft.ensureCompanySeeded()
+        assertTrue(repoWithPersistentDraft.login("#internal", "#internal") is PortalResult.Success)
+        assertEquals("PT Auto Save Nusantara", repoWithPersistentDraft.b2bCompanyDraftFlow.first()?.ptName)
+
+        // Saving an empty draft automatically clears it instead of storing blank noise
+        repoWithPersistentDraft.saveB2bCompanyDraft(B2bAddCompanyDraft(), defaultStaffIdentifier = "#internal")
+        assertNull(repoWithPersistentDraft.b2bCompanyDraftFlow.first())
+
+        // Re-save partial draft, then submit valid B2B company -> draft MUST clear on submit
+        repoWithPersistentDraft.saveB2bCompanyDraft(partialDraft, defaultStaffIdentifier = "#internal")
+        assertNotNull(repoWithPersistentDraft.b2bCompanyDraftFlow.first())
+
+        val createdRes = repoWithPersistentDraft.staffCreateB2bCompany(
+            com.simplecrm.portal.domain.B2bCompanyInput(
+                ptName = "PT Auto Save Nusantara",
+                brandName = "AutoSave",
+                industry = "Retail",
+                address = "Jl. Pandanaran No. 10",
+                city = "Semarang",
+                country = "Indonesia",
+                website = "",
+                companyPhone = "0248310000",
+                companyEmail = "biz@autosave.co.id",
+                npwp = "",
+                companySize = "",
+                leadSource = "Outbound Sales",
+                interestedProduct = "Magnum Bulk",
+                businessNeeds = "Suplai bulanan",
+                estimatedValueIdr = 45_000_000.0,
+                cooperationNotes = "",
+                assignedStaff = "#internal",
+                prospectStatus = com.simplecrm.portal.data.local.B2bProspectStatuses.NEW_LEAD,
+                initialCommunicationNote = "",
+                pics = listOf(
+                    com.simplecrm.portal.domain.B2bPicInput(
+                        fullName = "Bagus Pratama",
+                        jobTitle = "Manager",
+                        department = "Procurement",
+                        whatsappPhone = "081399990000",
+                        email = "bagus@autosave.co.id",
+                        relationshipNotes = "",
+                        isPrimary = true
+                    )
+                )
+            )
+        )
+        assertTrue(createdRes is PortalResult.Success)
+        assertNull(repoWithPersistentDraft.b2bCompanyDraftFlow.first())
+    }
 }
+
+
 

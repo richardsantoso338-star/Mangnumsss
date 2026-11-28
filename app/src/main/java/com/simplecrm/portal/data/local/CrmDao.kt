@@ -24,6 +24,20 @@ data class ProductSalesStat(
     val totalSold: Int
 )
 
+data class B2bCompanyWithRelations(
+    @Embedded val company: B2bCompanyEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "b2b_company_id"
+    )
+    val pics: List<B2bPicEntity>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "b2b_company_id"
+    )
+    val activities: List<B2bActivityEntity>
+)
+
 @Dao
 interface CompanyDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -151,6 +165,36 @@ interface CustomerDao {
 
     @Query("UPDATE customers SET email = :email, updated_at = :updatedAt WHERE id = :customerId AND company_id = :companyId")
     suspend fun updateCustomerEmail(customerId: Long, companyId: Long, email: String, updatedAt: Long): Int
+
+    @Query(
+        "UPDATE customers SET whatsapp = :whatsapp, city = :city, category = :category, " +
+            "crm_status = :crmStatus, internal_notes = :internalNotes, updated_at = :updatedAt " +
+            "WHERE id = :customerId AND company_id = :companyId"
+    )
+    suspend fun updateB2cCrmProfile(
+        customerId: Long,
+        companyId: Long,
+        whatsapp: String,
+        city: String,
+        category: String,
+        crmStatus: String,
+        internalNotes: String,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        "UPDATE customers SET customer_code = :customerCode, city = CASE WHEN city = '' THEN :city ELSE city END, " +
+            "whatsapp = CASE WHEN whatsapp = '' THEN :whatsapp ELSE whatsapp END, updated_at = :updatedAt " +
+            "WHERE id = :customerId AND company_id = :companyId"
+    )
+    suspend fun enrichCustomerMetadataIfBlank(
+        customerId: Long,
+        companyId: Long,
+        customerCode: String,
+        city: String,
+        whatsapp: String,
+        updatedAt: Long
+    ): Int
 }
 
 @Dao
@@ -413,6 +457,20 @@ interface SupportMessageDao {
         updatedAt: Long
     ): Int
 
+    @Query(
+        "UPDATE support_messages SET status = :status, resolution_note = :resolutionNote, " +
+            "handled_by = :handledBy, updated_at = :updatedAt " +
+            "WHERE id = :messageId AND company_id = :companyId"
+    )
+    suspend fun updateMessageResolutionForInternalCrm(
+        messageId: Long,
+        companyId: Long,
+        status: String,
+        resolutionNote: String,
+        handledBy: String,
+        updatedAt: Long
+    ): Int
+
     @Query("SELECT * FROM support_messages WHERE company_id = :companyId ORDER BY created_at DESC, id DESC")
     fun observeAllMessagesByCompany(companyId: Long): Flow<List<SupportMessageEntity>>
 }
@@ -433,4 +491,65 @@ interface PasswordResetTokenDao {
 
     @Query("UPDATE password_reset_tokens SET used_at = :usedAt WHERE id = :tokenId AND used_at IS NULL")
     suspend fun markTokenUsed(tokenId: Long, usedAt: Long): Int
+}
+
+@Dao
+interface B2cCustomerActivityDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertActivity(activity: B2cCustomerActivityEntity): Long
+
+    @Query(
+        "SELECT * FROM b2c_customer_activities WHERE company_id = :companyId " +
+            "ORDER BY created_at DESC, id DESC"
+    )
+    fun observeAllByCompany(companyId: Long): Flow<List<B2cCustomerActivityEntity>>
+
+    @Query(
+        "UPDATE b2c_customer_activities SET is_follow_up_done = :done " +
+            "WHERE id = :activityId AND company_id = :companyId"
+    )
+    suspend fun setFollowUpDone(activityId: Long, companyId: Long, done: Boolean): Int
+}
+
+@Dao
+interface B2bDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCompany(company: B2bCompanyEntity): Long
+
+    @Update
+    suspend fun updateCompany(company: B2bCompanyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPic(pic: B2bPicEntity): Long
+
+    @Update
+    suspend fun updatePic(pic: B2bPicEntity)
+
+    @Query("DELETE FROM b2b_pics WHERE id = :picId AND company_id = :companyId")
+    suspend fun deletePic(picId: Long, companyId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertActivity(activity: B2bActivityEntity): Long
+
+    @Query(
+        "UPDATE b2b_activities SET is_follow_up_done = :done " +
+            "WHERE id = :activityId AND company_id = :companyId"
+    )
+    suspend fun setActivityFollowUpDone(activityId: Long, companyId: Long, done: Boolean): Int
+
+    @Query("SELECT COUNT(*) FROM b2b_companies WHERE company_id = :companyId")
+    suspend fun countB2bCompanies(companyId: Long): Int
+
+    @Query("SELECT * FROM b2b_companies WHERE id = :b2bCompanyId AND company_id = :companyId LIMIT 1")
+    suspend fun getB2bCompanyById(b2bCompanyId: Long, companyId: Long): B2bCompanyEntity?
+
+    @Query("SELECT * FROM b2b_pics WHERE b2b_company_id = :b2bCompanyId AND company_id = :companyId ORDER BY is_primary DESC, id ASC")
+    suspend fun getPicsForB2bCompany(b2bCompanyId: Long, companyId: Long): List<B2bPicEntity>
+
+    @Query("SELECT * FROM b2b_activities WHERE b2b_company_id = :b2bCompanyId AND company_id = :companyId ORDER BY created_at DESC, id DESC")
+    suspend fun getActivitiesForB2bCompany(b2bCompanyId: Long, companyId: Long): List<B2bActivityEntity>
+
+    @Transaction
+    @Query("SELECT * FROM b2b_companies WHERE company_id = :companyId ORDER BY updated_at DESC, id DESC")
+    fun observeAllB2bCompaniesWithRelations(companyId: Long): Flow<List<B2bCompanyWithRelations>>
 }

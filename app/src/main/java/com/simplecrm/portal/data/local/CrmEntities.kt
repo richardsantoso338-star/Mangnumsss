@@ -67,6 +67,44 @@ object SupportCategories {
     )
 }
 
+object B2bProspectStatuses {
+    const val NEW_LEAD = "New Lead"
+    const val CONTACTED = "Contacted"
+    const val INTERESTED = "Interested"
+    const val NEGOTIATION = "Negotiation"
+    const val QUOTATION_SENT = "Quotation Sent"
+    const val FOLLOW_UP = "Follow-up"
+    const val APPROVED = "Approved"
+    const val REJECTED = "Rejected"
+
+    val ALL = listOf(
+        NEW_LEAD,
+        CONTACTED,
+        INTERESTED,
+        NEGOTIATION,
+        QUOTATION_SENT,
+        FOLLOW_UP,
+        APPROVED,
+        REJECTED
+    )
+}
+
+object B2bLifecycleStage {
+    const val PROSPECT = "Prospect"
+    const val CUSTOMER = "Customer"
+}
+
+object B2cSupportStatuses {
+    val ALL = listOf(
+        "Terkirim",
+        "Baru",
+        "Diproses",
+        "Menunggu Pelanggan",
+        "Selesai",
+        "Ditutup"
+    )
+}
+
 @Entity(tableName = "companies")
 data class CompanyEntity(
     @PrimaryKey(autoGenerate = true)
@@ -153,11 +191,20 @@ data class CustomerEntity(
     val userId: Long? = null,
     @ColumnInfo(name = "company_id")
     val companyId: Long,
+    @ColumnInfo(name = "customer_code")
+    val customerCode: String = "",
     val email: String = "",
     @ColumnInfo(name = "full_name")
     val fullName: String,
     val phone: String,
+    val whatsapp: String = "",
     val address: String = "",
+    val city: String = "",
+    val category: String = "Retail",
+    @ColumnInfo(name = "crm_status")
+    val crmStatus: String = "Aktif",
+    @ColumnInfo(name = "internal_notes")
+    val internalNotes: String = "",
     @ColumnInfo(name = "registered_at")
     val registeredAt: Long,
     @ColumnInfo(name = "updated_at")
@@ -442,6 +489,10 @@ data class SupportMessageEntity(
     val subject: String,
     val message: String,
     val status: String = "Terkirim",
+    @ColumnInfo(name = "resolution_note")
+    val resolutionNote: String = "",
+    @ColumnInfo(name = "handled_by")
+    val handledBy: String = "",
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
@@ -474,6 +525,202 @@ data class PasswordResetTokenEntity(
     val expiresAt: Long,
     @ColumnInfo(name = "used_at")
     val usedAt: Long? = null,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "b2c_customer_activities",
+    foreignKeys = [
+        ForeignKey(
+            entity = CompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["company_id"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = CustomerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["customer_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["company_id", "customer_id", "created_at"]),
+        Index(value = ["customer_id"])
+    ]
+)
+data class B2cCustomerActivityEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "company_id")
+    val companyId: Long,
+    @ColumnInfo(name = "customer_id")
+    val customerId: Long,
+    @ColumnInfo(name = "activity_type")
+    val activityType: String,
+    val channel: String,
+    val title: String,
+    val description: String,
+    @ColumnInfo(name = "follow_up_at")
+    val followUpAt: Long? = null,
+    @ColumnInfo(name = "is_follow_up_done")
+    val isFollowUpDone: Boolean = false,
+    @ColumnInfo(name = "created_by")
+    val createdBy: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "b2b_companies",
+    foreignKeys = [
+        ForeignKey(
+            entity = CompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["company_id"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["company_id", "lifecycle_stage", "is_archived"]),
+        Index(value = ["company_id", "pt_name"])
+    ]
+)
+data class B2bCompanyEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "company_id")
+    val companyId: Long,
+    @ColumnInfo(name = "pt_name")
+    val ptName: String,
+    @ColumnInfo(name = "brand_name")
+    val brandName: String = "",
+    val industry: String,
+    val address: String,
+    val city: String,
+    val country: String = "Indonesia",
+    val website: String = "",
+    @ColumnInfo(name = "company_phone")
+    val companyPhone: String,
+    @ColumnInfo(name = "company_email")
+    val companyEmail: String,
+    val npwp: String = "",
+    @ColumnInfo(name = "company_size")
+    val companySize: String = "",
+    @ColumnInfo(name = "lead_source")
+    val leadSource: String = "",
+    @ColumnInfo(name = "interested_product")
+    val interestedProduct: String = "",
+    @ColumnInfo(name = "business_needs")
+    val businessNeeds: String = "",
+    @ColumnInfo(name = "estimated_value_idr")
+    val estimatedValueIdr: Double = 0.0,
+    @ColumnInfo(name = "cooperation_notes")
+    val cooperationNotes: String = "",
+    @ColumnInfo(name = "assigned_staff")
+    val assignedStaff: String,
+    @ColumnInfo(name = "prospect_status")
+    val prospectStatus: String = B2bProspectStatuses.NEW_LEAD,
+    @ColumnInfo(name = "lifecycle_stage")
+    val lifecycleStage: String = B2bLifecycleStage.PROSPECT,
+    @ColumnInfo(name = "initial_communication_note")
+    val initialCommunicationNote: String = "",
+    @ColumnInfo(name = "is_archived")
+    val isArchived: Boolean = false,
+    @ColumnInfo(name = "converted_at")
+    val convertedAt: Long? = null,
+    @ColumnInfo(name = "converted_by")
+    val convertedBy: String? = null,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "b2b_pics",
+    foreignKeys = [
+        ForeignKey(
+            entity = CompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["company_id"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = B2bCompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["b2b_company_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["b2b_company_id"]),
+        Index(value = ["company_id"])
+    ]
+)
+data class B2bPicEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "company_id")
+    val companyId: Long,
+    @ColumnInfo(name = "b2b_company_id")
+    val b2bCompanyId: Long,
+    @ColumnInfo(name = "full_name")
+    val fullName: String,
+    @ColumnInfo(name = "job_title")
+    val jobTitle: String = "",
+    val department: String = "",
+    @ColumnInfo(name = "whatsapp_phone")
+    val whatsappPhone: String,
+    val email: String = "",
+    @ColumnInfo(name = "relationship_notes")
+    val relationshipNotes: String = "",
+    @ColumnInfo(name = "is_primary")
+    val isPrimary: Boolean = false,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "b2b_activities",
+    foreignKeys = [
+        ForeignKey(
+            entity = CompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["company_id"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = B2bCompanyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["b2b_company_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["b2b_company_id", "created_at"]),
+        Index(value = ["company_id", "created_at"])
+    ]
+)
+data class B2bActivityEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    @ColumnInfo(name = "company_id")
+    val companyId: Long,
+    @ColumnInfo(name = "b2b_company_id")
+    val b2bCompanyId: Long,
+    @ColumnInfo(name = "activity_type")
+    val activityType: String,
+    val channel: String,
+    val summary: String,
+    val detail: String = "",
+    @ColumnInfo(name = "next_follow_up_at")
+    val nextFollowUpAt: Long? = null,
+    @ColumnInfo(name = "is_follow_up_done")
+    val isFollowUpDone: Boolean = false,
+    @ColumnInfo(name = "created_by")
+    val createdBy: String,
     @ColumnInfo(name = "created_at")
     val createdAt: Long
 )

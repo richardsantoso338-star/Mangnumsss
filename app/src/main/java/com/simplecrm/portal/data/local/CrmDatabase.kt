@@ -22,9 +22,13 @@ import kotlinx.coroutines.sync.withLock
         TransactionItemEntity::class,
         NotificationEntity::class,
         SupportMessageEntity::class,
-        PasswordResetTokenEntity::class
+        PasswordResetTokenEntity::class,
+        B2cCustomerActivityEntity::class,
+        B2bCompanyEntity::class,
+        B2bPicEntity::class,
+        B2bActivityEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -37,6 +41,8 @@ abstract class CrmDatabase : RoomDatabase() {
     abstract fun notificationDao(): NotificationDao
     abstract fun supportMessageDao(): SupportMessageDao
     abstract fun passwordResetTokenDao(): PasswordResetTokenDao
+    abstract fun b2cActivityDao(): B2cCustomerActivityDao
+    abstract fun b2bDao(): B2bDao
 
     companion object {
         private const val DB_NAME = "simple_crm_portal.db"
@@ -254,6 +260,168 @@ abstract class CrmDatabase : RoomDatabase() {
                         status = AccountStatus.ACTIVE,
                         createdAt = now,
                         updatedAt = now
+                    )
+                )
+            }
+
+            val b2bDao = database.b2bDao()
+            if (b2bDao.countB2bCompanies(companyId) == 0) {
+                val p1Id = b2bDao.insertCompany(
+                    B2bCompanyEntity(
+                        companyId = companyId,
+                        ptName = "PT Grand Nusantara Hospitality",
+                        brandName = "Nusantara Luxury Hotels",
+                        industry = "Hospitality & Hotel",
+                        address = "Jl. MH Thamrin Kav. 28-30",
+                        city = "Jakarta Pusat",
+                        country = "Indonesia",
+                        website = "https://nusantarahotels.co.id",
+                        companyPhone = "021-5008-9900",
+                        companyEmail = "procurement@nusantarahotels.co.id",
+                        npwp = "01.234.567.8-012.000",
+                        companySize = "250+ Karyawan",
+                        leadSource = "Outbound Sales",
+                        interestedProduct = "Magnum Pint Classic & Mini Multipack Box",
+                        businessNeeds = "Pasokan dessert VIP lounge dan executive meeting bulanan untuk 6 hotel.",
+                        estimatedValueIdr = 120_000_000.0,
+                        cooperationNotes = "Membutuhkan pengiriman cold-chain terjadwal tiap Senin & Kamis.",
+                        assignedStaff = "#internal",
+                        prospectStatus = B2bProspectStatuses.NEGOTIATION,
+                        lifecycleStage = B2bLifecycleStage.PROSPECT,
+                        initialCommunicationNote = "Presentasi sampel varian Belgian Chocolate telah disetujui F&B Director.",
+                        isArchived = false,
+                        createdAt = now - 5L * 86_400_000L,
+                        updatedAt = now - 86_400_000L
+                    )
+                )
+                b2bDao.insertPic(
+                    B2bPicEntity(
+                        companyId = companyId,
+                        b2bCompanyId = p1Id,
+                        fullName = "Bapak Hendrawan Wijaya",
+                        jobTitle = "Corporate F&B Procurement Manager",
+                        department = "Procurement",
+                        whatsappPhone = "0812-8899-1100",
+                        email = "hendrawan@nusantarahotels.co.id",
+                        relationshipNotes = "Pengambil keputusan utama kontrak pasokan dessert.",
+                        isPrimary = true,
+                        createdAt = now - 5L * 86_400_000L
+                    )
+                )
+                b2bDao.insertActivity(
+                    B2bActivityEntity(
+                        companyId = companyId,
+                        b2bCompanyId = p1Id,
+                        activityType = "Follow-up",
+                        channel = "Meeting",
+                        summary = "Review Draft Quotation Q4",
+                        detail = "Konfirmasi SLA pengiriman rantai dingin -18°C dan termin pembayaran 30 hari.",
+                        nextFollowUpAt = now + 2L * 86_400_000L,
+                        isFollowUpDone = false,
+                        createdBy = "#internal",
+                        createdAt = now - 86_400_000L
+                    )
+                )
+
+                val p2Id = b2bDao.insertCompany(
+                    B2bCompanyEntity(
+                        companyId = companyId,
+                        ptName = "PT Velvet Retail Indo",
+                        brandName = "Velvet Gourmet Market",
+                        industry = "Retail & Supermarket Premium",
+                        address = "Kawasan SCBD Lot 14",
+                        city = "Jakarta Selatan",
+                        country = "Indonesia",
+                        website = "https://velvetmarket.id",
+                        companyPhone = "021-5790-3344",
+                        companyEmail = "buying@velvetmarket.id",
+                        npwp = "02.876.543.1-011.000",
+                        companySize = "100-250 Karyawan",
+                        leadSource = "Website Inquiry",
+                        interestedProduct = "Magnum Classic, Almond & Double Chocolate",
+                        businessNeeds = "Display freezer eksklusif di 12 gerai supermarket premium Jabodetabek.",
+                        estimatedValueIdr = 85_000_000.0,
+                        cooperationNotes = "Prioritas listing produk sebelum musim liburan.",
+                        assignedStaff = "#internal",
+                        prospectStatus = B2bProspectStatuses.QUOTATION_SENT,
+                        lifecycleStage = B2bLifecycleStage.PROSPECT,
+                        initialCommunicationNote = "Penawaran harga grosir & margin retail sudah dikirim via email.",
+                        isArchived = false,
+                        createdAt = now - 3L * 86_400_000L,
+                        updatedAt = now - 43_200_000L
+                    )
+                )
+                b2bDao.insertPic(
+                    B2bPicEntity(
+                        companyId = companyId,
+                        b2bCompanyId = p2Id,
+                        fullName = "Ibu Clarissa Tan",
+                        jobTitle = "Head of Cold Category",
+                        department = "Merchandising",
+                        whatsappPhone = "0813-7766-2233",
+                        email = "clarissa@velvetmarket.id",
+                        relationshipNotes = "PIC evaluasi margin produk dan jadwal listing gerai.",
+                        isPrimary = true,
+                        createdAt = now - 3L * 86_400_000L
+                    )
+                )
+
+                val c1Id = b2bDao.insertCompany(
+                    B2bCompanyEntity(
+                        companyId = companyId,
+                        ptName = "PT Luxe Gourmet Catering",
+                        brandName = "Luxe Event Dining",
+                        industry = "Catering & Corporate Event",
+                        address = "Jl. Kemang Raya No. 45",
+                        city = "Jakarta Selatan",
+                        country = "Indonesia",
+                        website = "https://luxecatering.id",
+                        companyPhone = "021-7199-4411",
+                        companyEmail = "orders@luxecatering.id",
+                        npwp = "03.445.667.9-015.000",
+                        companySize = "50-100 Karyawan",
+                        leadSource = "Referral",
+                        interestedProduct = "Magnum Mini Classic & Almond Multipack",
+                        businessNeeds = "Penyediaan dessert premium untuk acara korporasi skala besar.",
+                        estimatedValueIdr = 165_000_000.0,
+                        cooperationNotes = "Kontrak kerja sama aktif triwulanan.",
+                        assignedStaff = "@admin",
+                        prospectStatus = B2bProspectStatuses.APPROVED,
+                        lifecycleStage = B2bLifecycleStage.CUSTOMER,
+                        initialCommunicationNote = "Onboarding pelanggan B2B resmi selesai.",
+                        isArchived = false,
+                        convertedAt = now - 10L * 86_400_000L,
+                        convertedBy = "@admin",
+                        createdAt = now - 14L * 86_400_000L,
+                        updatedAt = now - 10L * 86_400_000L
+                    )
+                )
+                b2bDao.insertPic(
+                    B2bPicEntity(
+                        companyId = companyId,
+                        b2bCompanyId = c1Id,
+                        fullName = "Bapak Reza Pratama",
+                        jobTitle = "Operations Director",
+                        department = "Operations",
+                        whatsappPhone = "0811-2233-4455",
+                        email = "reza@luxecatering.id",
+                        relationshipNotes = "Penandatangan kontrak PO rutin bulanan.",
+                        isPrimary = true,
+                        createdAt = now - 14L * 86_400_000L
+                    )
+                )
+                b2bDao.insertActivity(
+                    B2bActivityEntity(
+                        companyId = companyId,
+                        b2bCompanyId = c1Id,
+                        activityType = "Conversion",
+                        channel = "System",
+                        summary = "Resmi dikonversi menjadi B2B Customer",
+                        detail = "Perusahaan disetujui sebagai mitra resmi B2B oleh @admin.",
+                        nextFollowUpAt = null,
+                        isFollowUpDone = true,
+                        createdBy = "@admin",
+                        createdAt = now - 10L * 86_400_000L
                     )
                 )
             }

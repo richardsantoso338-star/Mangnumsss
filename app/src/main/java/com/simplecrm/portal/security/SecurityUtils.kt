@@ -1,8 +1,8 @@
 package com.simplecrm.portal.security
 
+import android.util.Base64
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -17,16 +17,16 @@ object SecurityUtils {
     fun generateSalt(): String {
         val salt = ByteArray(SALT_BYTES)
         secureRandom.nextBytes(salt)
-        return Base64.getEncoder().encodeToString(salt)
+        return Base64.encodeToString(salt, Base64.NO_WRAP)
     }
 
     fun hashPassword(password: String, saltBase64: String): String {
-        val saltBytes = Base64.getDecoder().decode(saltBase64)
+        val saltBytes = Base64.decode(saltBase64, Base64.NO_WRAP)
         val spec = PBEKeySpec(password.toCharArray(), saltBytes, ITERATIONS, KEY_LENGTH_BITS)
         return try {
             val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
             val hash = factory.generateSecret(spec).encoded
-            Base64.getEncoder().encodeToString(hash)
+            Base64.encodeToString(hash, Base64.NO_WRAP)
         } finally {
             spec.clearPassword()
         }
@@ -34,8 +34,8 @@ object SecurityUtils {
 
     fun verifyPassword(password: String, saltBase64: String, expectedHashBase64: String): Boolean {
         return try {
-            val computed = Base64.getDecoder().decode(hashPassword(password, saltBase64))
-            val expected = Base64.getDecoder().decode(expectedHashBase64)
+            val computed = Base64.decode(hashPassword(password, saltBase64), Base64.NO_WRAP)
+            val expected = Base64.decode(expectedHashBase64, Base64.NO_WRAP)
             MessageDigest.isEqual(computed, expected)
         } catch (_: Exception) {
             false
@@ -45,7 +45,7 @@ object SecurityUtils {
     fun generateSessionToken(): String {
         val bytes = ByteArray(32)
         secureRandom.nextBytes(bytes)
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 
     fun generateResetToken(): String {

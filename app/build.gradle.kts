@@ -53,10 +53,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
@@ -68,6 +64,12 @@ android {
         getByName("main") {
             assets.srcDir(generatedSourceBundleDir)
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -213,7 +215,12 @@ val generateSourceBundle = tasks.register("generateSourceBundle") {
 
 tasks.configureEach {
     if ((name.startsWith("merge") && name.endsWith("Assets")) ||
-        (name.startsWith("generate") && name.endsWith("LintReportModel"))
+        (name.startsWith("compress") && name.endsWith("Assets")) ||
+        (name.startsWith("package") && name.endsWith("Assets")) ||
+        (name.startsWith("generate") && name.endsWith("LintReportModel")) ||
+        (name.startsWith("generate") && name.endsWith("LintModel")) ||
+        name.startsWith("lintAnalyze") ||
+        name.startsWith("lintVitalAnalyze")
     ) {
         dependsOn(generateSourceBundle)
     }

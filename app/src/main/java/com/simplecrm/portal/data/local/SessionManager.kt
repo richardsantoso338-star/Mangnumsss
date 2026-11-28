@@ -7,13 +7,20 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.simplecrm.portal.domain.B2bAddCompanyDraft
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.portalSessionDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "simple_crm_portal_session"
+)
+
+private val Context.b2bDraftDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "simple_crm_b2b_draft"
 )
 
 data class PortalSession(
@@ -114,3 +121,65 @@ class InMemorySessionStorage : SessionStorage {
         state.value = null
     }
 }
+
+interface B2bDraftStorage {
+    val draftFlow: Flow<B2bAddCompanyDraft?>
+    suspend fun getDraft(): B2bAddCompanyDraft?
+    suspend fun saveDraft(draft: B2bAddCompanyDraft)
+    suspend fun clearDraft()
+}
+
+class DataStoreB2bDraftStorage(private val context: Context) : B2bDraftStorage {
+    private object Keys {
+        val ADD_COMPANY_DRAFT_JSON = stringPreferencesKey("b2b_add_company_draft_json")
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    override val draftFlow: Flow<B2bAddCompanyDraft?> = context.b2bDraftDataStore.data.map { prefs ->
+        decodeDraft(prefs[Keys.ADD_COMPANY_DRAFT_JSON])
+    }
+
+    override suspend fun getDraft(): B2bAddCompanyDraft? {
+        return decodeDraft(context.b2bDraftDataStore.data.first()[Keys.ADD_COMPANY_DRAFT_JSON])
+    }
+
+    override suspend fun saveDraft(draft: B2bAddCompanyDraft) {
+        val encoded = json.encodeToString(draft)
+        context.b2bDraftDataStore.edit { prefs ->
+            prefs[Keys.ADD_COMPANY_DRAFT_JSON] = encoded
+        }
+    }
+
+    override suspend fun clearDraft() {
+        context.b2bDraftDataStore.edit { prefs ->
+            prefs.remove(Keys.ADD_COMPANY_DRAFT_JSON)
+        }
+    }
+
+    private fun decodeDraft(raw: String?): B2bAddCompanyDraft? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            json.decodeFromString<B2bAddCompanyDraft>(raw)
+        }.getOrNull()
+    }
+}
+
+class InMemoryB2bDraftStorage : B2bDraftStorage {
+    private val state = MutableStateFlow<B2bAddCompanyDraft?>(null)
+    override val draftFlow: Flow<B2bAddCompanyDraft?> = state
+
+    override suspend fun getDraft(): B2bAddCompanyDraft? = state.value
+
+    override suspend fun saveDraft(draft: B2bAddCompanyDraft) {
+        state.value = draft
+    }
+
+    override suspend fun clearDraft() {
+        state.value = null
+    }
+}
+

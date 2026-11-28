@@ -8,10 +8,18 @@ import com.simplecrm.portal.data.local.TransactionStatus
 import com.simplecrm.portal.data.repository.CustomerPortalRepository
 import com.simplecrm.portal.domain.AuthenticatedCustomer
 import com.simplecrm.portal.domain.AuthorizedSessionUser
+import com.simplecrm.portal.domain.B2bAddCompanyDraft
+import com.simplecrm.portal.domain.B2bCompanyInput
+import com.simplecrm.portal.domain.B2bCompanyRecord
+import com.simplecrm.portal.domain.B2bDashboardMetrics
+import com.simplecrm.portal.domain.B2bPicInput
+import com.simplecrm.portal.domain.B2cCustomerProfileRecord
+import com.simplecrm.portal.domain.B2cDashboardMetrics
 import com.simplecrm.portal.domain.CartItemDetail
 import com.simplecrm.portal.domain.CheckoutFormRequest
 import com.simplecrm.portal.domain.CheckoutLineRequest
 import com.simplecrm.portal.domain.CompanyInfo
+import com.simplecrm.portal.domain.CrmWorkspaceMode
 import com.simplecrm.portal.domain.DateRangeFilter
 import com.simplecrm.portal.domain.HomeDashboardData
 import com.simplecrm.portal.domain.PaginatedTransactions
@@ -196,6 +204,24 @@ class PortalViewModel(
 
     val staffCatalogProducts: StateFlow<List<StoreProduct>> = repository.observeStaffProducts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _crmMode = MutableStateFlow(CrmWorkspaceMode.B2C)
+    val crmMode: StateFlow<CrmWorkspaceMode> = _crmMode.asStateFlow()
+
+    val staffB2cCustomers: StateFlow<List<B2cCustomerProfileRecord>> = repository.observeStaffB2cCustomers()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val staffB2cDashboard: StateFlow<B2cDashboardMetrics> = repository.observeStaffB2cDashboard()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), B2cDashboardMetrics())
+
+    val staffB2bCompanies: StateFlow<List<B2bCompanyRecord>> = repository.observeStaffB2bCompanies()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val staffB2bDashboard: StateFlow<B2bDashboardMetrics> = repository.observeStaffB2bDashboard()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), B2bDashboardMetrics())
+
+    val b2bCompanyDraft: StateFlow<B2bAddCompanyDraft?> = repository.b2bCompanyDraftFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _companyProducts = MutableStateFlow<List<ProductCatalogItem>>(emptyList())
     val companyProducts: StateFlow<List<ProductCatalogItem>> = _companyProducts.asStateFlow()
@@ -612,8 +638,19 @@ class PortalViewModel(
             _txDetailError.value = null
             _portalFeedback.value = null
             _companyProducts.value = emptyList()
+            _crmMode.value = CrmWorkspaceMode.B2C
             _authFeedback.value = UiFeedbackMessage("Anda telah keluar dari sistem.", isError = false)
         }
+    }
+
+    fun setCrmMode(mode: CrmWorkspaceMode) {
+        _crmMode.value = mode
+        _portalFeedback.value = null
+    }
+
+    fun toggleCrmMode() {
+        _crmMode.value = if (_crmMode.value == CrmWorkspaceMode.B2C) CrmWorkspaceMode.B2B else CrmWorkspaceMode.B2C
+        _portalFeedback.value = null
     }
 
     fun updateProfile(fullName: String, email: String, phone: String, address: String) {
@@ -820,12 +857,209 @@ class PortalViewModel(
         }
     }
 
-    fun staffUpdateSupportTicketStatus(messageId: Long, newStatus: String) {
+    fun staffUpdateSupportTicketStatus(
+        messageId: Long,
+        newStatus: String,
+        resolutionNote: String = ""
+    ) {
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
-            when (val res = repository.staffUpdateSupportTicketStatus(messageId, newStatus)) {
+            when (val res = repository.staffUpdateSupportTicketStatus(messageId, newStatus, resolutionNote)) {
                 is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("Status tiket #$messageId diperbarui ke $newStatus.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffUpdateB2cCustomerProfile(
+        customerId: Long,
+        whatsapp: String,
+        city: String,
+        category: String,
+        crmStatus: String,
+        internalNotes: String
+    ) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffUpdateB2cCustomerProfile(customerId, whatsapp, city, category, crmStatus, internalNotes)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("Profil pelanggan B2C diperbarui.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffAddB2cCustomerActivity(
+        customerId: Long,
+        activityType: String,
+        channel: String,
+        title: String,
+        description: String,
+        followUpDaysOffset: Int? = null
+    ) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffAddB2cCustomerActivity(customerId, activityType, channel, title, description, followUpDaysOffset)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("Catatan/aktivitas B2C berhasil disimpan.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffToggleB2cFollowUpDone(activityId: Long, done: Boolean) {
+        viewModelScope.launch {
+            repository.staffToggleB2cFollowUpDone(activityId, done)
+        }
+    }
+
+    fun saveB2bCompanyDraft(draft: B2bAddCompanyDraft, defaultStaffIdentifier: String) {
+        viewModelScope.launch {
+            repository.saveB2bCompanyDraft(draft, defaultStaffIdentifier)
+        }
+    }
+
+    fun clearB2bCompanyDraft() {
+        viewModelScope.launch {
+            repository.clearB2bCompanyDraft()
+        }
+    }
+
+    fun staffCreateB2bCompany(input: B2bCompanyInput, onCreated: (B2bCompanyRecord) -> Unit = {}) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffCreateB2bCompany(input)) {
+                is PortalResult.Success -> {
+                    _portalFeedback.value = UiFeedbackMessage("${res.data.ptName} berhasil disimpan ke B2B Prospects.", isError = false)
+                    onCreated(res.data)
+                }
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffUpdateB2bCompany(b2bCompanyId: Long, input: B2bCompanyInput, onSuccess: () -> Unit = {}) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffUpdateB2bCompany(b2bCompanyId, input)) {
+                is PortalResult.Success -> {
+                    _portalFeedback.value = UiFeedbackMessage("Data perusahaan B2B berhasil diperbarui.", isError = false)
+                    onSuccess()
+                }
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffUpdateB2bProspectStatus(b2bCompanyId: Long, newStatus: String, note: String = "") {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffUpdateB2bProspectStatus(b2bCompanyId, newStatus, note)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("Status prospek diperbarui ke $newStatus.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffAddB2bPic(b2bCompanyId: Long, pic: B2bPicInput, onSuccess: () -> Unit = {}) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffAddB2bPic(b2bCompanyId, pic)) {
+                is PortalResult.Success -> {
+                    _portalFeedback.value = UiFeedbackMessage("PIC baru berhasil ditambahkan.", isError = false)
+                    onSuccess()
+                }
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffDeleteB2bPic(b2bCompanyId: Long, picId: Long) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffDeleteB2bPic(b2bCompanyId, picId)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("PIC dihapus.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffAddB2bActivity(
+        b2bCompanyId: Long,
+        activityType: String,
+        channel: String,
+        summary: String,
+        detail: String,
+        followUpDaysOffset: Int? = null
+    ) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffAddB2bActivity(b2bCompanyId, activityType, channel, summary, detail, followUpDaysOffset)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage("Aktivitas & follow-up B2B berhasil dicatat.", isError = false)
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffToggleB2bFollowUpDone(activityId: Long, done: Boolean) {
+        viewModelScope.launch {
+            repository.staffToggleB2bFollowUpDone(activityId, done)
+        }
+    }
+
+    fun staffArchiveB2bCompany(b2bCompanyId: Long, archived: Boolean) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffArchiveB2bCompany(b2bCompanyId, archived)) {
+                is PortalResult.Success -> _portalFeedback.value = UiFeedbackMessage(
+                    if (archived) "Perusahaan diarsipkan." else "Perusahaan dipulihkan dari arsip.",
+                    isError = false
+                )
+                is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+                is PortalResult.Unauthorized -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffConvertB2bProspectToCustomer(b2bCompanyId: Long, onConverted: (B2bCompanyRecord) -> Unit = {}) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = repository.staffConvertB2bProspectToCustomer(b2bCompanyId)) {
+                is PortalResult.Success -> {
+                    _portalFeedback.value = UiFeedbackMessage(
+                        "${res.data.ptName} resmi dikonversi menjadi B2B Customer!",
+                        isError = false
+                    )
+                    onConverted(res.data)
+                }
                 is PortalResult.Error -> _portalFeedback.value = UiFeedbackMessage(res.message, isError = true)
                 is PortalResult.Unauthorized -> _authFeedback.value = UiFeedbackMessage(res.message, isError = true)
             }

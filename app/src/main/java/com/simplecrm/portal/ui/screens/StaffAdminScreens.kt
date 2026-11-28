@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,12 +26,16 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DomainVerification
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SupportAgent
-import androidx.compose.material.icons.outlined.Badge
-import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +53,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,13 +73,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Switch
 import com.simplecrm.portal.data.local.AccountStatus
+import com.simplecrm.portal.data.local.B2cSupportStatuses
 import com.simplecrm.portal.data.local.PaymentStatus
 import com.simplecrm.portal.data.local.TransactionStatus
 import com.simplecrm.portal.data.local.UserRole
+import com.simplecrm.portal.domain.B2bAddCompanyDraft
+import com.simplecrm.portal.domain.B2bCompanyInput
+import com.simplecrm.portal.domain.B2bCompanyRecord
+import com.simplecrm.portal.domain.B2bDashboardMetrics
+import com.simplecrm.portal.domain.B2bPicInput
+import com.simplecrm.portal.domain.B2cCustomerProfileRecord
+import com.simplecrm.portal.domain.B2cDashboardMetrics
 import com.simplecrm.portal.domain.CompanyInfo
+import com.simplecrm.portal.domain.CrmWorkspaceMode
 import com.simplecrm.portal.domain.ProductCatalogItem
 import com.simplecrm.portal.domain.StaffSupportTicketRecord
 import com.simplecrm.portal.domain.StaffTransactionRecord
@@ -92,27 +109,52 @@ import com.simplecrm.portal.ui.theme.MonoFontFamily
 fun StaffAndAdminShellScreen(
     isAdmin: Boolean,
     identifier: String,
+    crmMode: CrmWorkspaceMode,
     company: CompanyInfo?,
     directory: List<StaffUserCustomerRecord>,
     transactions: List<StaffTransactionRecord>,
     tickets: List<StaffSupportTicketRecord>,
     products: List<ProductCatalogItem>,
     catalogProducts: List<StoreProduct>,
+    b2cCustomers: List<B2cCustomerProfileRecord>,
+    b2cDashboard: B2cDashboardMetrics,
+    b2bCompanies: List<B2bCompanyRecord>,
+    b2bDashboard: B2bDashboardMetrics,
+    b2bCompanyDraft: B2bAddCompanyDraft?,
     feedback: UiFeedbackMessage?,
     isBusy: Boolean,
     onDismissFeedback: () -> Unit,
+    onSelectCrmMode: (CrmWorkspaceMode) -> Unit,
+    onToggleCrmMode: () -> Unit,
     onCreateTransaction: (Long, Long, Int, TransactionStatus, String, String) -> Unit,
     onUpdateTransaction: (Long, TransactionStatus, String, String, String) -> Unit,
     onConfirmPayment: (Long, String, String) -> Unit,
     onUpdateCatalogProduct: (Long, Int, Double, Boolean, Int, String, Boolean) -> Unit,
-    onUpdateTicketStatus: (Long, String) -> Unit,
+    onUpdateTicketStatus: (Long, String, String) -> Unit,
+    onUpdateB2cProfile: (Long, String, String, String, String, String) -> Unit,
+    onAddB2cActivity: (Long, String, String, String, String, Int?) -> Unit,
+    onToggleB2cFollowUp: (Long, Boolean) -> Unit,
+    onSaveB2bDraft: (B2bAddCompanyDraft) -> Unit,
+    onClearB2bDraft: () -> Unit,
+    onCreateB2bCompany: (B2bCompanyInput, () -> Unit) -> Unit,
+    onUpdateB2bCompany: (Long, B2bCompanyInput) -> Unit,
+    onUpdateB2bStatus: (Long, String, String) -> Unit,
+    onAddB2bPic: (Long, B2bPicInput) -> Unit,
+    onDeleteB2bPic: (Long, Long) -> Unit,
+    onAddB2bActivity: (Long, String, String, String, String, Int?) -> Unit,
+    onToggleB2bFollowUp: (Long, Boolean) -> Unit,
+    onArchiveB2bCompany: (Long, Boolean) -> Unit,
+    onConvertB2bToCustomer: (Long) -> Unit,
     onToggleUserStatus: (Long) -> Unit,
     onUpdateCompanySettings: (String, String, String, String, String, String) -> Unit,
     onCreateInternalStaff: (String, String) -> Unit,
     onLogout: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedB2cTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedB2bTab by rememberSaveable { mutableIntStateOf(0) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showAddB2bCompanyDialog by rememberSaveable { mutableStateOf(false) }
+    var activeB2bCompanyId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val customersOnly = remember(directory) {
         directory.filter { it.role == UserRole.CUSTOMER && it.customerId != null }
@@ -129,6 +171,44 @@ fun StaffAndAdminShellScreen(
                 onLogout()
             },
             onDismiss = { showLogoutConfirm = false }
+        )
+    }
+
+    if (showAddB2bCompanyDialog) {
+        AddOrEditB2bCompanyDialog(
+            initialCompany = null,
+            savedDraft = b2bCompanyDraft,
+            defaultStaffIdentifier = identifier,
+            isBusy = isBusy,
+            onDismiss = { showAddB2bCompanyDialog = false },
+            onAutoSaveDraft = onSaveB2bDraft,
+            onClearDraft = onClearB2bDraft,
+            onSubmit = { input ->
+                onCreateB2bCompany(input) {
+                    showAddB2bCompanyDialog = false
+                    selectedB2bTab = 1
+                }
+            }
+        )
+    }
+
+    val activeB2bCompany = remember(b2bCompanies, activeB2bCompanyId) {
+        b2bCompanies.firstOrNull { it.id == activeB2bCompanyId }
+    }
+    if (activeB2bCompany != null) {
+        B2bCompanyDetailDialog(
+            company = activeB2bCompany,
+            isAdmin = isAdmin,
+            isBusy = isBusy,
+            onDismiss = { activeB2bCompanyId = null },
+            onUpdateCompany = onUpdateB2bCompany,
+            onUpdateStatus = onUpdateB2bStatus,
+            onAddPic = onAddB2bPic,
+            onDeletePic = onDeleteB2bPic,
+            onAddActivity = onAddB2bActivity,
+            onToggleFollowUp = onToggleB2bFollowUp,
+            onArchive = onArchiveB2bCompany,
+            onConvertToCustomer = onConvertB2bToCustomer
         )
     }
 
@@ -149,7 +229,9 @@ fun StaffAndAdminShellScreen(
                         Text(
                             text = "$identifier • ${company?.name ?: "PT Mangun Magnum Indonesia"}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f)
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -165,42 +247,82 @@ fun StaffAndAdminShellScreen(
         },
         bottomBar = {
             NavigationBar(windowInsets = WindowInsets.navigationBars) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Filled.Group, contentDescription = null) },
-                    label = { Text(if (isAdmin) "Pengguna" else "Pelanggan") },
-                    modifier = Modifier.testTag("staff_tab_users")
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
-                    label = { Text("Pesanan") },
-                    modifier = Modifier.testTag("staff_tab_transactions")
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Filled.Inventory2, contentDescription = null) },
-                    label = { Text("Katalog") },
-                    modifier = Modifier.testTag("staff_tab_catalog")
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Filled.SupportAgent, contentDescription = null) },
-                    label = { Text("Tiket") },
-                    modifier = Modifier.testTag("staff_tab_tickets")
-                )
-                if (isAdmin) {
+                if (crmMode == CrmWorkspaceMode.B2C) {
                     NavigationBarItem(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        icon = { Icon(Icons.Filled.Business, contentDescription = null) },
-                        label = { Text("Perusahaan") },
-                        modifier = Modifier.testTag("admin_tab_company")
+                        selected = selectedB2cTab == 0,
+                        onClick = { selectedB2cTab = 0 },
+                        icon = { Icon(Icons.Filled.Group, contentDescription = null) },
+                        label = { Text(if (isAdmin) "Pengguna" else "Pelanggan", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_users")
                     )
+                    NavigationBarItem(
+                        selected = selectedB2cTab == 1,
+                        onClick = { selectedB2cTab = 1 },
+                        icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
+                        label = { Text("Pesanan", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_transactions")
+                    )
+                    NavigationBarItem(
+                        selected = selectedB2cTab == 2,
+                        onClick = { selectedB2cTab = 2 },
+                        icon = { Icon(Icons.Filled.Inventory2, contentDescription = null) },
+                        label = { Text("Katalog", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_catalog")
+                    )
+                    NavigationBarItem(
+                        selected = selectedB2cTab == 3,
+                        onClick = { selectedB2cTab = 3 },
+                        icon = { Icon(Icons.Filled.SupportAgent, contentDescription = null) },
+                        label = { Text("Tiket", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_tickets")
+                    )
+                    if (isAdmin) {
+                        NavigationBarItem(
+                            selected = selectedB2cTab == 4,
+                            onClick = { selectedB2cTab = 4 },
+                            icon = { Icon(Icons.Filled.Business, contentDescription = null) },
+                            label = { Text("Perusahaan", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("admin_tab_company")
+                        )
+                    }
+                } else {
+                    NavigationBarItem(
+                        selected = selectedB2bTab == 0,
+                        onClick = { selectedB2bTab = 0 },
+                        icon = { Icon(Icons.Filled.Dashboard, contentDescription = null) },
+                        label = { Text("Dashboard", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("b2b_tab_dashboard")
+                    )
+                    NavigationBarItem(
+                        selected = selectedB2bTab == 1,
+                        onClick = { selectedB2bTab = 1 },
+                        icon = { Icon(Icons.Filled.Apartment, contentDescription = null) },
+                        label = { Text("Prospects", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("b2b_tab_prospects")
+                    )
+                    NavigationBarItem(
+                        selected = selectedB2bTab == 2,
+                        onClick = { selectedB2bTab = 2 },
+                        icon = { Icon(Icons.Filled.DomainVerification, contentDescription = null) },
+                        label = { Text("Customers", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("b2b_tab_customers")
+                    )
+                    NavigationBarItem(
+                        selected = selectedB2bTab == 3,
+                        onClick = { selectedB2bTab = 3 },
+                        icon = { Icon(Icons.Filled.EventNote, contentDescription = null) },
+                        label = { Text("Follow-up", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("b2b_tab_followups")
+                    )
+                    if (isAdmin) {
+                        NavigationBarItem(
+                            selected = selectedB2bTab == 4,
+                            onClick = { selectedB2bTab = 4 },
+                            icon = { Icon(Icons.Filled.Business, contentDescription = null) },
+                            label = { Text("Perusahaan", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("admin_tab_company")
+                        )
+                    }
                 }
             }
         }
@@ -210,6 +332,13 @@ fun StaffAndAdminShellScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            CrmModeSwitcherBar(
+                crmMode = crmMode,
+                accentBg = accentBg,
+                onSelectMode = onSelectCrmMode,
+                onToggleMode = onToggleCrmMode
+            )
+
             if (feedback != null) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     FeedbackBanner(feedback = feedback, onDismiss = onDismissFeedback)
@@ -224,54 +353,236 @@ fun StaffAndAdminShellScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Role Summary KPI Strip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    KpiMiniCard("Pelanggan", customersOnly.size.toString(), Modifier.weight(1f))
-                    KpiMiniCard("Transaksi", transactions.size.toString(), Modifier.weight(1f))
-                    KpiMiniCard("Tiket", tickets.size.toString(), Modifier.weight(1f))
-                }
+                if (crmMode == CrmWorkspaceMode.B2C) {
+                    // B2C Mode Summary KPI Strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KpiMiniCard("Pelanggan", b2cDashboard.totalCustomers.toString(), Modifier.weight(1f))
+                        KpiMiniCard("Transaksi", transactions.size.toString(), Modifier.weight(1f))
+                        KpiMiniCard("Tiket", tickets.size.toString(), Modifier.weight(1f))
+                    }
 
-                when (selectedTab) {
-                    0 -> StaffUsersTab(
-                        isAdmin = isAdmin,
-                        directory = directory,
-                        isBusy = isBusy,
-                        onToggleUserStatus = onToggleUserStatus,
-                        onCreateInternalStaff = onCreateInternalStaff
-                    )
-                    1 -> StaffTransactionsTab(
-                        customers = customersOnly,
-                        products = products,
-                        transactions = transactions,
-                        isBusy = isBusy,
-                        onCreateTransaction = onCreateTransaction,
-                        onUpdateTransaction = onUpdateTransaction,
-                        onConfirmPayment = onConfirmPayment
-                    )
-                    2 -> StaffCatalogTab(
-                        catalogProducts = catalogProducts,
-                        isBusy = isBusy,
-                        onUpdateCatalogProduct = onUpdateCatalogProduct
-                    )
-                    3 -> StaffTicketsTab(
-                        tickets = tickets,
-                        isBusy = isBusy,
-                        onUpdateTicketStatus = onUpdateTicketStatus
-                    )
-                    4 -> if (isAdmin) {
-                        AdminCompanySettingsTab(
-                            company = company,
+                    when (selectedB2cTab) {
+                        0 -> StaffUsersTab(
+                            isAdmin = isAdmin,
+                            directory = directory,
+                            b2cCustomers = b2cCustomers,
+                            b2cDashboard = b2cDashboard,
+                            b2bDashboard = b2bDashboard,
                             isBusy = isBusy,
-                            onSave = onUpdateCompanySettings
+                            onToggleUserStatus = onToggleUserStatus,
+                            onCreateInternalStaff = onCreateInternalStaff,
+                            onUpdateB2cProfile = onUpdateB2cProfile,
+                            onAddB2cActivity = onAddB2cActivity,
+                            onToggleB2cFollowUp = onToggleB2cFollowUp
                         )
+                        1 -> StaffTransactionsTab(
+                            customers = customersOnly,
+                            products = products,
+                            transactions = transactions,
+                            isBusy = isBusy,
+                            onCreateTransaction = onCreateTransaction,
+                            onUpdateTransaction = onUpdateTransaction,
+                            onConfirmPayment = onConfirmPayment
+                        )
+                        2 -> StaffCatalogTab(
+                            catalogProducts = catalogProducts,
+                            isBusy = isBusy,
+                            onUpdateCatalogProduct = onUpdateCatalogProduct
+                        )
+                        3 -> StaffTicketsTab(
+                            tickets = tickets,
+                            isBusy = isBusy,
+                            onUpdateTicketStatus = onUpdateTicketStatus
+                        )
+                        4 -> if (isAdmin) {
+                            AdminCompanySettingsTab(
+                                company = company,
+                                isBusy = isBusy,
+                                onSave = onUpdateCompanySettings
+                            )
+                        }
+                    }
+                } else {
+                    // B2B Mode Summary KPI Strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KpiMiniCard("Prospek", b2bDashboard.totalActiveProspects.toString(), Modifier.weight(1f))
+                        KpiMiniCard("Customer", b2bDashboard.totalActiveCustomers.toString(), Modifier.weight(1f))
+                        KpiMiniCard("Follow-up", b2bDashboard.pendingFollowUpsCount.toString(), Modifier.weight(1f))
+                    }
+
+                    if (b2bCompanyDraft != null && b2bCompanyDraft.hasMeaningfulContent(identifier) && selectedB2bTab != 4) {
+                        B2bSavedDraftBanner(
+                            draft = b2bCompanyDraft,
+                            onResumeDraft = { showAddB2bCompanyDialog = true },
+                            onDiscardDraft = onClearB2bDraft
+                        )
+                    }
+
+                    when (selectedB2bTab) {
+                        0 -> B2bDashboardTab(
+                            isAdmin = isAdmin,
+                            b2bMetrics = b2bDashboard,
+                            b2cMetrics = b2cDashboard,
+                            companies = b2bCompanies,
+                            onOpenAddCompany = { showAddB2bCompanyDialog = true },
+                            onOpenCompany = { activeB2bCompanyId = it }
+                        )
+                        1 -> B2bCompaniesListTab(
+                            isCustomersView = false,
+                            isAdmin = isAdmin,
+                            currentUserIdentifier = identifier,
+                            companies = b2bCompanies,
+                            isBusy = isBusy,
+                            onOpenAddCompany = { showAddB2bCompanyDialog = true },
+                            onSelectCompany = { activeB2bCompanyId = it }
+                        )
+                        2 -> B2bCompaniesListTab(
+                            isCustomersView = true,
+                            isAdmin = isAdmin,
+                            currentUserIdentifier = identifier,
+                            companies = b2bCompanies,
+                            isBusy = isBusy,
+                            onOpenAddCompany = { showAddB2bCompanyDialog = true },
+                            onSelectCompany = { activeB2bCompanyId = it }
+                        )
+                        3 -> B2bFollowUpsTab(
+                            companies = b2bCompanies,
+                            onToggleFollowUpDone = onToggleB2bFollowUp,
+                            onOpenCompany = { activeB2bCompanyId = it }
+                        )
+                        4 -> if (isAdmin) {
+                            AdminCompanySettingsTab(
+                                company = company,
+                                isBusy = isBusy,
+                                onSave = onUpdateCompanySettings
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CrmModeSwitcherBar(
+    crmMode: CrmWorkspaceMode,
+    accentBg: Color,
+    onSelectMode: (CrmWorkspaceMode) -> Unit,
+    onToggleMode: () -> Unit
+) {
+    val isB2b = crmMode == CrmWorkspaceMode.B2B
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("crm_mode_switcher_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isB2b) Color(0xFF1D4ED8) else accentBg
+                    ) {
+                        Icon(
+                            imageVector = if (isB2b) Icons.Filled.Business else Icons.Filled.Storefront,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.padding(6.dp).size(16.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = if (isB2b) "Mode: B2B – Business Management" else "Mode: B2C – Consumer Management",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isB2b) {
+                                "Prospek Perusahaan, Multi-PIC & Konversi Customer"
+                            } else {
+                                "Pelanggan Retail Otomatis, Loyalty & Transaksi"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isB2b) "B2B" else "B2C",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (isB2b) Color(0xFF1D4ED8) else accentBg
+                    )
+                    Switch(
+                        checked = isB2b,
+                        onCheckedChange = { onToggleMode() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF1D4ED8)
+                        ),
+                        modifier = Modifier.testTag("crm_mode_switch_toggle")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !isB2b,
+                    onClick = { onSelectMode(CrmWorkspaceMode.B2C) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("B2C – Consumer Management", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.weight(1f).testTag("crm_mode_b2c_button")
+                )
+                FilterChip(
+                    selected = isB2b,
+                    onClick = { onSelectMode(CrmWorkspaceMode.B2B) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("B2B – Business Management", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.weight(1f).testTag("crm_mode_b2b_button")
+                )
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 }
 
 @Composable
@@ -292,9 +603,15 @@ private fun KpiMiniCard(label: String, value: String, modifier: Modifier = Modif
 private fun StaffUsersTab(
     isAdmin: Boolean,
     directory: List<StaffUserCustomerRecord>,
+    b2cCustomers: List<B2cCustomerProfileRecord>,
+    b2cDashboard: B2cDashboardMetrics,
+    b2bDashboard: B2bDashboardMetrics,
     isBusy: Boolean,
     onToggleUserStatus: (Long) -> Unit,
-    onCreateInternalStaff: (String, String) -> Unit
+    onCreateInternalStaff: (String, String) -> Unit,
+    onUpdateB2cProfile: (Long, String, String, String, String, String) -> Unit,
+    onAddB2cActivity: (Long, String, String, String, String, Int?) -> Unit,
+    onToggleB2cFollowUp: (Long, Boolean) -> Unit
 ) {
     var newStaffUsername by rememberSaveable { mutableStateOf("") }
     var newStaffPassword by rememberSaveable { mutableStateOf("") }
@@ -336,22 +653,24 @@ private fun StaffUsersTab(
         }
     }
 
-    val visibleList = if (isAdmin) directory else directory.filter { it.role == UserRole.CUSTOMER }
-    Text(
-        text = if (isAdmin) "Seluruh Pengguna Sistem (${visibleList.size})" else "Direktori Pelanggan (${visibleList.size})",
-        style = MaterialTheme.typography.titleLarge
+    StaffB2cDashboardSection(
+        isAdmin = isAdmin,
+        metrics = b2cDashboard,
+        b2bMetrics = b2bDashboard
     )
 
-    if (visibleList.isEmpty()) {
-        PortalCard(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "Belum ada pelanggan terdaftar.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(16.dp)
-            )
-        }
-    } else {
-        visibleList.forEach { record ->
+    StaffB2cCustomersDirectorySection(
+        profiles = b2cCustomers,
+        isBusy = isBusy,
+        onUpdateB2cProfile = onUpdateB2cProfile,
+        onAddB2cActivity = onAddB2cActivity,
+        onToggleB2cFollowUp = onToggleB2cFollowUp
+    )
+
+    if (isAdmin) {
+        HorizontalDivider()
+        Text("Manajemen Akun Sistem (${directory.size})", style = MaterialTheme.typography.titleLarge)
+        directory.forEach { record ->
             PortalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -372,7 +691,7 @@ private fun StaffUsersTab(
                     if (record.phone != "-") {
                         Text("Telp: ${record.phone}", style = MaterialTheme.typography.bodySmall)
                     }
-                    if (isAdmin && record.role != UserRole.ADMIN) {
+                    if (record.role != UserRole.ADMIN) {
                         OutlinedButton(
                             onClick = { onToggleUserStatus(record.userId) },
                             enabled = !isBusy,
@@ -930,13 +1249,14 @@ private fun EditCatalogProductDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StaffTicketsTab(
     tickets: List<StaffSupportTicketRecord>,
     isBusy: Boolean,
-    onUpdateTicketStatus: (Long, String) -> Unit
+    onUpdateTicketStatus: (Long, String, String) -> Unit
 ) {
-    Text("Antrean Tiket Bantuan (${tickets.size})", style = MaterialTheme.typography.titleLarge)
+    Text("Antrean Tiket & Keluhan B2C (${tickets.size})", style = MaterialTheme.typography.titleLarge)
     if (tickets.isEmpty()) {
         PortalCard(modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -947,8 +1267,11 @@ private fun StaffTicketsTab(
         }
     } else {
         tickets.forEach { ticket ->
+            var selectedStatus by remember(ticket.id, ticket.status) { mutableStateOf(ticket.status) }
+            var resolutionNote by remember(ticket.id, ticket.resolutionNote) { mutableStateOf(ticket.resolutionNote) }
+
             PortalCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -972,14 +1295,39 @@ private fun StaffTicketsTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(ticket.message, style = MaterialTheme.typography.bodyMedium)
+                    if (ticket.handledBy.isNotBlank()) {
+                        Text(
+                            text = "Ditangani oleh: ${ticket.handledBy}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        B2cSupportStatuses.ALL.forEach { st ->
+                            FilterChip(
+                                selected = selectedStatus == st,
+                                onClick = { selectedStatus = st },
+                                label = { Text(st) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = resolutionNote,
+                        onValueChange = { resolutionNote = it },
+                        label = { Text("Catatan Tindak Lanjut / Resolusi") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Diproses", "Selesai").forEach { st ->
-                            OutlinedButton(
-                                onClick = { onUpdateTicketStatus(ticket.id, st) },
-                                enabled = !isBusy && ticket.status != st
-                            ) {
-                                Text("Set $st")
-                            }
+                        Button(
+                            onClick = { onUpdateTicketStatus(ticket.id, selectedStatus, resolutionNote) },
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("staff_save_ticket_${ticket.id}")
+                        ) {
+                            Text("Simpan Status & Resolusi")
                         }
                     }
                 }

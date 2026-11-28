@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.simplecrm.portal.data.local.CrmDatabase
+import com.simplecrm.portal.data.local.DataStoreB2bDraftStorage
 import com.simplecrm.portal.data.local.DataStoreSessionStorage
 import com.simplecrm.portal.data.repository.CustomerPortalRepository
 import com.simplecrm.portal.ui.PortalViewModel
@@ -18,9 +19,11 @@ class PortalMainActivity : ComponentActivity() {
 
         val database = CrmDatabase.getInstance(applicationContext)
         val sessionStorage = DataStoreSessionStorage(applicationContext)
+        val b2bDraftStorage = DataStoreB2bDraftStorage(applicationContext)
         val repository = CustomerPortalRepository(
             database = database,
-            sessionStorage = sessionStorage
+            sessionStorage = sessionStorage,
+            b2bDraftStorage = b2bDraftStorage
         )
 
         setContent {

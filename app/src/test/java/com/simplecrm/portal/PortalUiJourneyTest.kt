@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -412,4 +413,152 @@ class PortalUiJourneyTest {
         composeRule.onNodeWithTag("detail_add_to_cart_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("detail_buy_now_button").assertIsNotEnabled()
     }
+
+    @Test
+    fun `internal dapat switch mode B2C ke B2B, tambah perusahaan B2B, dan konversi Jadikan Customer`() {
+        composeRule.setContent {
+            SimpleCrmPortalApp(viewModel = viewModel)
+        }
+        waitForTag("header_account_button")
+        composeRule.onNodeWithTag("header_account_button").performClick()
+        waitForTag("login_button")
+
+        // 1. Login as #internal / #internal -> Internal CRM Workspace starts in B2C mode
+        composeRule.onNodeWithTag("login_email_input").performTextInput("#internal")
+        composeRule.onNodeWithTag("login_password_input").performTextInput("#internal")
+        composeRule.onNodeWithTag("login_button").performClick()
+
+        waitForText("Internal CRM Workspace")
+        composeRule.onNodeWithTag("crm_mode_switch_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText("Mode: B2C – Consumer Management").assertIsDisplayed()
+        composeRule.onNodeWithTag("staff_tab_users").assertIsDisplayed()
+
+        // 2. Toggle dedicated switch button to B2B – Business Management
+        composeRule.onNodeWithTag("crm_mode_switch_toggle").performClick()
+        waitForText("Mode: B2B – Business Management")
+        composeRule.onNodeWithTag("b2b_tab_prospects").assertIsDisplayed()
+        composeRule.onNodeWithTag("b2b_tab_customers").assertIsDisplayed()
+
+        // 3. Navigate to B2B Prospects and open Add Company form
+        composeRule.onNodeWithTag("b2b_tab_prospects").performClick()
+        waitForTag("b2b_add_company_button")
+        composeRule.onNodeWithTag("b2b_add_company_button").performClick()
+        waitForTag("b2b_form_pt_name")
+
+        composeRule.onNodeWithTag("b2b_form_pt_name").performScrollTo().performTextInput("PT Surya Gelato Mandiri")
+        composeRule.onNodeWithTag("b2b_form_brand_name").performScrollTo().performTextInput("Surya Gelato")
+        composeRule.onNodeWithTag("b2b_form_industry").performScrollTo().performTextInput("Hospitality")
+        composeRule.onNodeWithTag("b2b_form_address").performScrollTo().performTextInput("Jl. Asia Afrika No. 12")
+        composeRule.onNodeWithTag("b2b_form_city").performScrollTo().performTextInput("Bandung")
+        composeRule.onNodeWithTag("b2b_form_phone").performScrollTo().performTextInput("0224209988")
+        composeRule.onNodeWithTag("b2b_form_email").performScrollTo().performTextInput("hello@suryagelato.co.id")
+        composeRule.onNodeWithTag("b2b_form_pic_name_0").performScrollTo().performTextInput("Rama Wijaya")
+        composeRule.onNodeWithTag("b2b_form_pic_phone_0").performScrollTo().performTextInput("081290908080")
+        composeRule.onNodeWithTag("b2b_form_submit_button").performScrollTo().performClick()
+
+        // 4. Verify new company appears in B2B Prospects and open its profile
+        waitForText("PT Surya Gelato Mandiri")
+        val createdCompanyId = runBlocking {
+            repository.observeStaffB2bCompanies().first()
+                .first { it.ptName == "PT Surya Gelato Mandiri" }.id
+        }
+        composeRule.onNodeWithTag("b2b_open_company_$createdCompanyId").performScrollTo().performClick()
+
+        // 5. Convert Prospect -> Customer ("Jadikan Customer") with confirmation dialog
+        waitForTag("b2b_convert_to_customer_button")
+        composeRule.onNodeWithTag("b2b_convert_to_customer_button").performScrollTo().performClick()
+        waitForTag("confirm_b2b_convert_button")
+        composeRule.onNodeWithTag("confirm_b2b_convert_button").performClick()
+
+        waitForTag("b2b_already_customer_badge")
+        composeRule.onNodeWithTag("b2b_already_customer_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("Pelanggan Resmi B2B (Customer)").assertIsDisplayed()
+
+        // 6. Close company detail dialog, verify company moved to B2B Customers, and switch back to B2C
+        composeRule.onNodeWithContentDescription("Tutup profil perusahaan").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("b2b_tab_customers").performClick()
+        waitForText("PT Surya Gelato Mandiri")
+        composeRule.onNodeWithText("PT Surya Gelato Mandiri").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("crm_mode_b2c_button").performClick()
+        waitForText("Mode: B2C – Consumer Management")
+        composeRule.onNodeWithTag("staff_tab_users").assertIsDisplayed()
+    }
+
+    @Test
+    fun `b2b Add Company auto-save memulihkan isian parsial setelah refresh dan terhapus setelah submit atau hapus draft`() {
+        var activeVm by mutableStateOf(viewModel)
+        composeRule.setContent {
+            SimpleCrmPortalApp(viewModel = activeVm)
+        }
+        waitForTag("header_account_button")
+        composeRule.onNodeWithTag("header_account_button").performClick()
+        waitForTag("login_button")
+
+        // 1. Login as #internal -> switch to B2B mode -> open Prospects -> Add Company
+        composeRule.onNodeWithTag("login_email_input").performTextInput("#internal")
+        composeRule.onNodeWithTag("login_password_input").performTextInput("#internal")
+        composeRule.onNodeWithTag("login_button").performClick()
+
+        waitForText("Internal CRM Workspace")
+        composeRule.onNodeWithTag("crm_mode_switch_toggle").performClick()
+        waitForText("Mode: B2B – Business Management")
+
+        composeRule.onNodeWithTag("b2b_tab_prospects").performClick()
+        waitForTag("b2b_add_company_button")
+        composeRule.onNodeWithTag("b2b_add_company_button").performClick()
+        waitForTag("b2b_form_pt_name")
+
+        // 2. Partially fill Add Company fields (without submitting)
+        composeRule.onNodeWithTag("b2b_form_pt_name").performScrollTo().performTextInput("PT Draft Persisten")
+        composeRule.onNodeWithTag("b2b_form_city").performScrollTo().performTextInput("Surabaya")
+        composeRule.onNodeWithTag("b2b_form_pic_name_0").performScrollTo().performTextInput("Rina Draft")
+        waitForTag("b2b_draft_autosaved_badge")
+        composeRule.onNodeWithTag("b2b_draft_autosaved_badge").assertIsDisplayed()
+
+        // 3. Simulate page refresh / ViewModel recreation while logged in
+        activeVm = PortalViewModel(repository)
+        waitForText("Internal CRM Workspace")
+        composeRule.onNodeWithTag("crm_mode_switch_toggle").performClick()
+        waitForTag("b2b_saved_draft_banner")
+        composeRule.onNodeWithTag("b2b_saved_draft_banner").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("PT Draft Persisten", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+        // 4. Resume draft -> partially filled fields are pre-populated
+        composeRule.onNodeWithTag("b2b_resume_draft_button").performClick()
+        waitForTag("b2b_form_pt_name")
+        waitForText("PT Draft Persisten")
+        assertTrue(composeRule.onAllNodesWithText("PT Draft Persisten").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Surabaya").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Rina Draft").fetchSemanticsNodes().isNotEmpty())
+
+        // 5. Complete remaining required fields & submit -> company created and draft banner cleared
+        composeRule.onNodeWithTag("b2b_form_industry").performScrollTo().performTextInput("Hospitality")
+        composeRule.onNodeWithTag("b2b_form_address").performScrollTo().performTextInput("Jl. Basuki Rahmat No. 77")
+        composeRule.onNodeWithTag("b2b_form_phone").performScrollTo().performTextInput("0315310000")
+        composeRule.onNodeWithTag("b2b_form_email").performScrollTo().performTextInput("draft@persisten.co.id")
+        composeRule.onNodeWithTag("b2b_form_pic_phone_0").performScrollTo().performTextInput("081234560000")
+        composeRule.onNodeWithTag("b2b_form_submit_button").performScrollTo().performClick()
+
+        composeRule.onNodeWithTag("b2b_tab_prospects").performClick()
+        waitForText("PT Draft Persisten")
+        composeRule.onNodeWithText("PT Draft Persisten").assertIsDisplayed()
+        composeRule.onNodeWithTag("b2b_saved_draft_banner").assertDoesNotExist()
+
+        // 6. Create another partial draft, close dialog, and discard via banner button
+        composeRule.onNodeWithTag("b2b_add_company_button").performClick()
+        waitForTag("b2b_form_pt_name")
+        composeRule.onNodeWithTag("b2b_form_pt_name").performScrollTo().performTextInput("PT Sementara")
+        waitForTag("b2b_draft_autosaved_badge")
+        composeRule.onNodeWithContentDescription("Tutup form").performClick()
+        waitForTag("b2b_saved_draft_banner")
+        composeRule.onNodeWithTag("b2b_discard_draft_button").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("b2b_saved_draft_banner").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("b2b_saved_draft_banner").assertDoesNotExist()
+    }
 }
+
+

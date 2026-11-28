@@ -6,10 +6,18 @@ import com.simplecrm.portal.data.integration.PaymentGatewayVerifier
 import com.simplecrm.portal.data.integration.PaymentVerificationOutcome
 import com.simplecrm.portal.data.integration.PaymentWebhookPayload
 import com.simplecrm.portal.data.local.AccountStatus
+import com.simplecrm.portal.data.local.B2bActivityEntity
+import com.simplecrm.portal.data.local.B2bCompanyEntity
+import com.simplecrm.portal.data.local.B2bDraftStorage
+import com.simplecrm.portal.data.local.B2bLifecycleStage
+import com.simplecrm.portal.data.local.B2bPicEntity
+import com.simplecrm.portal.data.local.B2bProspectStatuses
+import com.simplecrm.portal.data.local.B2cCustomerActivityEntity
 import com.simplecrm.portal.data.local.CartItemEntity
 import com.simplecrm.portal.data.local.CompanyEntity
 import com.simplecrm.portal.data.local.CrmDatabase
 import com.simplecrm.portal.data.local.CustomerEntity
+import com.simplecrm.portal.data.local.InMemoryB2bDraftStorage
 import com.simplecrm.portal.data.local.NotificationEntity
 import com.simplecrm.portal.data.local.NotificationEventType
 import com.simplecrm.portal.data.local.PasswordResetTokenEntity
@@ -26,11 +34,25 @@ import com.simplecrm.portal.data.local.UserEntity
 import com.simplecrm.portal.data.local.UserRole
 import com.simplecrm.portal.domain.AuthenticatedCustomer
 import com.simplecrm.portal.domain.AuthorizedSessionUser
+import com.simplecrm.portal.domain.B2bActivityRecord
+import com.simplecrm.portal.domain.B2bAddCompanyDraft
+import com.simplecrm.portal.domain.B2bCompanyInput
+import com.simplecrm.portal.domain.B2bCompanyRecord
+import com.simplecrm.portal.domain.B2bDashboardMetrics
+import com.simplecrm.portal.domain.B2bPicInput
+import com.simplecrm.portal.domain.B2bPicRecord
+import com.simplecrm.portal.domain.B2cCityMetric
+import com.simplecrm.portal.domain.B2cCustomerActivityRecord
+import com.simplecrm.portal.domain.B2cCustomerProfileRecord
+import com.simplecrm.portal.domain.B2cCustomerSegment
+import com.simplecrm.portal.domain.B2cDashboardMetrics
+import com.simplecrm.portal.domain.B2cProductPurchaseStat
 import com.simplecrm.portal.domain.CartItemDetail
 import com.simplecrm.portal.domain.CheckoutFormRequest
 import com.simplecrm.portal.domain.CheckoutLineRequest
 import com.simplecrm.portal.domain.CompanyInfo
 import com.simplecrm.portal.domain.DateRangeFilter
+import com.simplecrm.portal.domain.LoyaltyTier
 import com.simplecrm.portal.domain.PaginatedTransactions
 import com.simplecrm.portal.domain.PaymentGatewayStatusInfo
 import com.simplecrm.portal.domain.PortalNotification
@@ -69,7 +91,8 @@ class CustomerPortalRepository(
     private val database: CrmDatabase,
     private val sessionStorage: SessionStorage,
     private val paymentGatewayVerifier: PaymentGatewayVerifier = BuildConfigPaymentGatewayVerifier(),
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val b2bDraftStorage: B2bDraftStorage = InMemoryB2bDraftStorage()
 ) {
     private val companyDao = database.companyDao()
     private val userDao = database.userDao()
@@ -80,6 +103,8 @@ class CustomerPortalRepository(
     private val notificationDao = database.notificationDao()
     private val supportMessageDao = database.supportMessageDao()
     private val resetTokenDao = database.passwordResetTokenDao()
+    private val b2cActivityDao = database.b2cActivityDao()
+    private val b2bDao = database.b2bDao()
 
     private data class AttemptBucket(var count: Int, var lockedUntil: Long)
     private val nonExistentLoginAttempts = ConcurrentHashMap<String, AttemptBucket>()
@@ -89,6 +114,19 @@ class CustomerPortalRepository(
     val simulatedResetInbox = _simulatedResetInbox.asStateFlow()
 
     val sessionFlow: Flow<PortalSession?> = sessionStorage.sessionFlow
+    val b2bCompanyDraftFlow: Flow<B2bAddCompanyDraft?> = b2bDraftStorage.draftFlow
+
+    suspend fun saveB2bCompanyDraft(draft: B2bAddCompanyDraft, defaultStaffIdentifier: String = "") {
+        if (draft.hasMeaningfulContent(defaultStaffIdentifier)) {
+            b2bDraftStorage.saveDraft(draft.copy(updatedAtEpochMs = clock()))
+        } else {
+            b2bDraftStorage.clearDraft()
+        }
+    }
+
+    suspend fun clearB2bCompanyDraft() {
+        b2bDraftStorage.clearDraft()
+    }
 
     suspend fun ensureCompanySeeded(): CompanyInfo {
         val companyId = withContext(Dispatchers.Default) {
@@ -376,6 +414,28 @@ class CustomerPortalRepository(
                 val txId = transactionDao.insertTransaction(txEntity)
                 transactionDao.insertTransactionItems(txItems.map { it.copy(transactionId = txId) })
 
+                val customerCode = "CUST-B2C-${customerId.toString().padStart(4, '0')}"
+                customerDao.enrichCustomerMetadataIfBlank(
+                    customerId = customerId,
+                    companyId = companyId,
+                    customerCode = customerCode,
+                    city = cleanCity,
+                    whatsapp = cleanPhone,
+                    updatedAt = now
+                )
+                b2cActivityDao.insertActivity(
+                    B2cCustomerActivityEntity(
+                        companyId = companyId,
+                        customerId = customerId,
+                        activityType = "Order",
+                        channel = "Magnum Store",
+                        title = "Checkout Pesanan $orderNumber",
+                        description = "Pesanan otomatis tersinkron ke B2C CRM (${txItems.sumOf { it.quantity }} item, Rp ${totalAmount.toLong()}).",
+                        createdBy = "System Auto-Sync",
+                        createdAt = now
+                    )
+                )
+
                 notificationDao.insertNotification(
                     NotificationEntity(
                         companyId = companyId,
@@ -420,18 +480,37 @@ class CustomerPortalRepository(
         if (existingGuest != null) {
             return existingGuest.id
         }
-        return customerDao.insertCustomer(
+        val targetDigits = InputValidator.normalizePhoneDigits(phone)
+        if (targetDigits.length >= 8) {
+            val matchedByPhone = customerDao.getCustomersByCompany(companyId).firstOrNull { c ->
+                InputValidator.normalizePhoneDigits(c.phone) == targetDigits
+            }
+            if (matchedByPhone != null) {
+                return matchedByPhone.id
+            }
+        }
+        val newId = customerDao.insertCustomer(
             CustomerEntity(
                 userId = existingUser?.id,
                 companyId = companyId,
                 email = email,
                 fullName = fullName,
                 phone = phone,
+                whatsapp = if (phone != "-") phone else "",
                 address = address,
                 registeredAt = now,
                 updatedAt = now
             )
         )
+        customerDao.enrichCustomerMetadataIfBlank(
+            customerId = newId,
+            companyId = companyId,
+            customerCode = "CUST-B2C-${newId.toString().padStart(4, '0')}",
+            city = "",
+            whatsapp = if (phone != "-") phone else "",
+            updatedAt = now
+        )
+        return newId
     }
 
     suspend fun getStoreOrderByNumber(orderNumber: String): StoreOrderRecord? {
@@ -1560,7 +1639,8 @@ class CustomerPortalRepository(
 
     suspend fun staffUpdateSupportTicketStatus(
         messageId: Long,
-        newStatus: String
+        newStatus: String,
+        resolutionNote: String = ""
     ): PortalResult<Unit> {
         val auth = when (val check = requireStaffOrAdmin()) {
             is PortalResult.Success -> check.data
@@ -1572,9 +1652,17 @@ class CustomerPortalRepository(
         val now = clock()
         val msg = supportMessageDao.getMessageByIdAndCompany(messageId, auth.companyId)
             ?: return PortalResult.Error("Tiket bantuan tidak ditemukan.")
+        val finalNote = resolutionNote.trim().ifBlank { msg.resolutionNote }
 
         database.withTransaction {
-            supportMessageDao.updateMessageStatusForInternalCrm(messageId, auth.companyId, cleanStatus, now)
+            supportMessageDao.updateMessageResolutionForInternalCrm(
+                messageId = messageId,
+                companyId = auth.companyId,
+                status = cleanStatus,
+                resolutionNote = finalNote,
+                handledBy = auth.identifier,
+                updatedAt = now
+            )
             notificationDao.insertNotification(
                 NotificationEntity(
                     companyId = auth.companyId,
@@ -1590,6 +1678,483 @@ class CustomerPortalRepository(
             )
         }
         return PortalResult.Success(Unit)
+    }
+
+    // =========================================================================
+    // INTERNAL STAFF (#internal) & ADMIN (@admin) B2C CRM OPERATIONS
+    // =========================================================================
+
+    suspend fun staffUpdateB2cCustomerProfile(
+        customerId: Long,
+        whatsapp: String,
+        city: String,
+        category: String,
+        crmStatus: String,
+        internalNotes: String
+    ): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        val customer = customerDao.getCustomerByIdAndCompany(customerId, auth.companyId)
+            ?: return PortalResult.Error("Pelanggan B2C tidak ditemukan.")
+        val now = clock()
+        database.withTransaction {
+            customerDao.updateB2cCrmProfile(
+                customerId = customer.id,
+                companyId = auth.companyId,
+                whatsapp = whatsapp.trim(),
+                city = city.trim(),
+                category = category.trim().ifBlank { "Retail" },
+                crmStatus = crmStatus.trim().ifBlank { "Aktif" },
+                internalNotes = internalNotes.trim(),
+                updatedAt = now
+            )
+            b2cActivityDao.insertActivity(
+                B2cCustomerActivityEntity(
+                    companyId = auth.companyId,
+                    customerId = customer.id,
+                    activityType = "Profile Update",
+                    channel = "CRM Internal",
+                    title = "Profil B2C Diperbarui",
+                    description = "Kategori: ${category.trim().ifBlank { "Retail" }} • Status: ${crmStatus.trim().ifBlank { "Aktif" }}",
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffAddB2cCustomerActivity(
+        customerId: Long,
+        activityType: String,
+        channel: String,
+        title: String,
+        description: String,
+        followUpDaysOffset: Int? = null
+    ): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        if (title.trim().length < 2) return PortalResult.Error("Judul aktivitas/follow-up wajib diisi.")
+        customerDao.getCustomerByIdAndCompany(customerId, auth.companyId)
+            ?: return PortalResult.Error("Pelanggan B2C tidak ditemukan.")
+        val now = clock()
+        val followUpAt = followUpDaysOffset?.takeIf { it >= 0 }?.let { now + it.toLong() * DAY_MS }
+        b2cActivityDao.insertActivity(
+            B2cCustomerActivityEntity(
+                companyId = auth.companyId,
+                customerId = customerId,
+                activityType = activityType.trim().ifBlank { "Communication" },
+                channel = channel.trim().ifBlank { "WhatsApp" },
+                title = title.trim(),
+                description = description.trim(),
+                followUpAt = followUpAt,
+                isFollowUpDone = false,
+                createdBy = auth.identifier,
+                createdAt = now
+            )
+        )
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffToggleB2cFollowUpDone(activityId: Long, done: Boolean): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        b2cActivityDao.setFollowUpDone(activityId, auth.companyId, done)
+        return PortalResult.Success(Unit)
+    }
+
+    // =========================================================================
+    // INTERNAL STAFF (#internal) & ADMIN (@admin) B2B CRM OPERATIONS
+    // =========================================================================
+
+    suspend fun staffCreateB2bCompany(input: B2bCompanyInput): PortalResult<B2bCompanyRecord> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        if (input.ptName.trim().length < 2) return PortalResult.Error("Nama PT/Perusahaan wajib diisi.")
+        if (input.industry.trim().length < 2) return PortalResult.Error("Bidang industri wajib diisi.")
+        if (input.address.trim().length < 3) return PortalResult.Error("Alamat perusahaan wajib diisi.")
+        if (input.city.trim().length < 2) return PortalResult.Error("Kota perusahaan wajib diisi.")
+        if (input.companyPhone.trim().isEmpty() && input.companyEmail.trim().isEmpty()) {
+            return PortalResult.Error("Nomor telepon atau email perusahaan wajib diisi.")
+        }
+        val validPics = input.pics.filter { it.fullName.trim().isNotEmpty() }
+        if (validPics.isEmpty()) {
+            return PortalResult.Error("Minimal 1 Penanggung Jawab (PIC) perusahaan wajib diisi.")
+        }
+        if (validPics.any { it.whatsappPhone.trim().length < 6 }) {
+            return PortalResult.Error("Nomor WhatsApp/telepon setiap PIC wajib valid (minimal 6 digit).")
+        }
+
+        val now = clock()
+        val chosenStatus = input.prospectStatus.trim().takeIf { it in B2bProspectStatuses.ALL }
+            ?: B2bProspectStatuses.NEW_LEAD
+
+        val newId = database.withTransaction {
+            val companyIdB2b = b2bDao.insertCompany(
+                B2bCompanyEntity(
+                    companyId = auth.companyId,
+                    ptName = input.ptName.trim(),
+                    brandName = input.brandName.trim(),
+                    industry = input.industry.trim(),
+                    address = input.address.trim(),
+                    city = input.city.trim(),
+                    country = input.country.trim().ifBlank { "Indonesia" },
+                    website = input.website.trim(),
+                    companyPhone = input.companyPhone.trim(),
+                    companyEmail = input.companyEmail.trim(),
+                    npwp = input.npwp.trim(),
+                    companySize = input.companySize.trim(),
+                    leadSource = input.leadSource.trim().ifBlank { "Manual Entry" },
+                    interestedProduct = input.interestedProduct.trim(),
+                    businessNeeds = input.businessNeeds.trim(),
+                    estimatedValueIdr = input.estimatedValueIdr.coerceAtLeast(0.0),
+                    cooperationNotes = input.cooperationNotes.trim(),
+                    assignedStaff = input.assignedStaff.trim().ifBlank { auth.identifier },
+                    prospectStatus = chosenStatus,
+                    lifecycleStage = B2bLifecycleStage.PROSPECT,
+                    initialCommunicationNote = input.initialCommunicationNote.trim(),
+                    isArchived = false,
+                    convertedAt = null,
+                    convertedBy = null,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+
+            validPics.forEachIndexed { idx, pic ->
+                b2bDao.insertPic(
+                    B2bPicEntity(
+                        companyId = auth.companyId,
+                        b2bCompanyId = companyIdB2b,
+                        fullName = pic.fullName.trim(),
+                        jobTitle = pic.jobTitle.trim(),
+                        department = pic.department.trim(),
+                        whatsappPhone = pic.whatsappPhone.trim(),
+                        email = pic.email.trim(),
+                        relationshipNotes = pic.relationshipNotes.trim(),
+                        isPrimary = pic.isPrimary || idx == 0,
+                        createdAt = now
+                    )
+                )
+            }
+
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = companyIdB2b,
+                    activityType = "Lead Created",
+                    channel = "CRM Internal",
+                    summary = "Perusahaan ditambahkan ke B2B Prospects ($chosenStatus)",
+                    detail = input.initialCommunicationNote.trim().ifBlank {
+                        "Prospek dibuat oleh ${auth.identifier} dengan ${validPics.size} PIC."
+                    },
+                    nextFollowUpAt = now + 2L * DAY_MS,
+                    isFollowUpDone = false,
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+            companyIdB2b
+        }
+
+        val createdEntity = b2bDao.getB2bCompanyById(newId, auth.companyId)!!
+        val pics = b2bDao.getPicsForB2bCompany(newId, auth.companyId)
+        val activities = b2bDao.getActivitiesForB2bCompany(newId, auth.companyId)
+        b2bDraftStorage.clearDraft()
+        return PortalResult.Success(createdEntity.toB2bDomain(pics, activities))
+    }
+
+    suspend fun staffUpdateB2bCompany(
+        b2bCompanyId: Long,
+        input: B2bCompanyInput
+    ): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        val existing = b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        if (input.ptName.trim().length < 2) return PortalResult.Error("Nama PT/Perusahaan wajib diisi.")
+        if (input.industry.trim().length < 2) return PortalResult.Error("Bidang industri wajib diisi.")
+        if (input.address.trim().length < 3) return PortalResult.Error("Alamat perusahaan wajib diisi.")
+
+        val now = clock()
+        database.withTransaction {
+            b2bDao.updateCompany(
+                existing.copy(
+                    ptName = input.ptName.trim(),
+                    brandName = input.brandName.trim(),
+                    industry = input.industry.trim(),
+                    address = input.address.trim(),
+                    city = input.city.trim(),
+                    country = input.country.trim().ifBlank { "Indonesia" },
+                    website = input.website.trim(),
+                    companyPhone = input.companyPhone.trim(),
+                    companyEmail = input.companyEmail.trim(),
+                    npwp = input.npwp.trim(),
+                    companySize = input.companySize.trim(),
+                    leadSource = input.leadSource.trim(),
+                    interestedProduct = input.interestedProduct.trim(),
+                    businessNeeds = input.businessNeeds.trim(),
+                    estimatedValueIdr = input.estimatedValueIdr.coerceAtLeast(0.0),
+                    cooperationNotes = input.cooperationNotes.trim(),
+                    assignedStaff = input.assignedStaff.trim().ifBlank { existing.assignedStaff },
+                    initialCommunicationNote = input.initialCommunicationNote.trim(),
+                    updatedAt = now
+                )
+            )
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = "Note",
+                    channel = "CRM Internal",
+                    summary = "Data Perusahaan Diperbarui",
+                    detail = "Informasi perusahaan & kerja sama diperbarui oleh ${auth.identifier}.",
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffUpdateB2bProspectStatus(
+        b2bCompanyId: Long,
+        newStatus: String,
+        note: String = ""
+    ): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        if (newStatus !in B2bProspectStatuses.ALL) {
+            return PortalResult.Error("Status prospek B2B tidak valid.")
+        }
+        val existing = b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        val now = clock()
+        database.withTransaction {
+            b2bDao.updateCompany(
+                existing.copy(
+                    prospectStatus = newStatus,
+                    updatedAt = now
+                )
+            )
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = "Status Change",
+                    channel = "CRM Internal",
+                    summary = "Status diubah: ${existing.prospectStatus} → $newStatus",
+                    detail = note.trim().ifBlank { "Diperbarui oleh ${auth.identifier}." },
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffAddB2bPic(b2bCompanyId: Long, pic: B2bPicInput): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        if (pic.fullName.trim().length < 2) return PortalResult.Error("Nama lengkap PIC wajib diisi.")
+        if (pic.whatsappPhone.trim().length < 6) return PortalResult.Error("Nomor WhatsApp/telepon PIC wajib valid.")
+        val now = clock()
+        database.withTransaction {
+            b2bDao.insertPic(
+                B2bPicEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    fullName = pic.fullName.trim(),
+                    jobTitle = pic.jobTitle.trim(),
+                    department = pic.department.trim(),
+                    whatsappPhone = pic.whatsappPhone.trim(),
+                    email = pic.email.trim(),
+                    relationshipNotes = pic.relationshipNotes.trim(),
+                    isPrimary = pic.isPrimary,
+                    createdAt = now
+                )
+            )
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = "Note",
+                    channel = "CRM Internal",
+                    summary = "PIC baru ditambahkan: ${pic.fullName.trim()}",
+                    detail = "${pic.jobTitle.trim()} (${pic.department.trim()}) • ${pic.whatsappPhone.trim()}",
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffDeleteB2bPic(b2bCompanyId: Long, picId: Long): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        val pics = b2bDao.getPicsForB2bCompany(b2bCompanyId, auth.companyId)
+        if (pics.size <= 1) {
+            return PortalResult.Error("Perusahaan harus memiliki minimal 1 PIC aktif.")
+        }
+        b2bDao.deletePic(picId, auth.companyId)
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffAddB2bActivity(
+        b2bCompanyId: Long,
+        activityType: String,
+        channel: String,
+        summary: String,
+        detail: String,
+        followUpDaysOffset: Int? = null
+    ): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        if (summary.trim().length < 2) return PortalResult.Error("Ringkasan catatan/aktivitas wajib diisi.")
+        val now = clock()
+        val nextFollowUp = followUpDaysOffset?.takeIf { it >= 0 }?.let { now + it.toLong() * DAY_MS }
+        database.withTransaction {
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = activityType.trim().ifBlank { "Communication" },
+                    channel = channel.trim().ifBlank { "WhatsApp" },
+                    summary = summary.trim(),
+                    detail = detail.trim(),
+                    nextFollowUpAt = nextFollowUp,
+                    isFollowUpDone = false,
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+            b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)?.let { comp ->
+                b2bDao.updateCompany(comp.copy(updatedAt = now))
+            }
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffToggleB2bFollowUpDone(activityId: Long, done: Boolean): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        b2bDao.setActivityFollowUpDone(activityId, auth.companyId, done)
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffArchiveB2bCompany(b2bCompanyId: Long, archived: Boolean): PortalResult<Unit> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        val existing = b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        if (existing.lifecycleStage == B2bLifecycleStage.CUSTOMER && auth !is AuthorizedSessionUser.Admin) {
+            return PortalResult.Unauthorized("Hanya Admin (@admin) yang dapat mengarsipkan data B2B Customer resmi.")
+        }
+        val now = clock()
+        database.withTransaction {
+            b2bDao.updateCompany(existing.copy(isArchived = archived, updatedAt = now))
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = "Archive",
+                    channel = "CRM Internal",
+                    summary = if (archived) "Perusahaan diarsipkan" else "Arsip perusahaan dipulihkan",
+                    detail = "Aksi dilakukan oleh ${auth.identifier}.",
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        return PortalResult.Success(Unit)
+    }
+
+    suspend fun staffConvertB2bProspectToCustomer(b2bCompanyId: Long): PortalResult<B2bCompanyRecord> {
+        val auth = when (val check = requireStaffOrAdmin()) {
+            is PortalResult.Success -> check.data
+            is PortalResult.Error -> return check
+            is PortalResult.Unauthorized -> return check
+        }
+        val existing = b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)
+            ?: return PortalResult.Error("Perusahaan B2B tidak ditemukan.")
+        if (existing.lifecycleStage == B2bLifecycleStage.CUSTOMER) {
+            return PortalResult.Error("Perusahaan ini sudah berstatus Customer resmi dan tidak dapat dikonversi berulang kali.")
+        }
+        val pics = b2bDao.getPicsForB2bCompany(b2bCompanyId, auth.companyId)
+        val domainPreview = existing.toB2bDomain(pics, emptyList())
+        val missing = domainPreview.missingConversionFields
+        if (missing.isNotEmpty()) {
+            return PortalResult.Error("Lengkapi data wajib sebelum konversi: ${missing.joinToString(", ")}.")
+        }
+
+        val now = clock()
+        database.withTransaction {
+            b2bDao.updateCompany(
+                existing.copy(
+                    lifecycleStage = B2bLifecycleStage.CUSTOMER,
+                    prospectStatus = B2bProspectStatuses.APPROVED,
+                    isArchived = false,
+                    convertedAt = now,
+                    convertedBy = auth.identifier,
+                    updatedAt = now
+                )
+            )
+            b2bDao.insertActivity(
+                B2bActivityEntity(
+                    companyId = auth.companyId,
+                    b2bCompanyId = b2bCompanyId,
+                    activityType = "Conversion",
+                    channel = "System",
+                    summary = "Resmi dikonversi menjadi B2B Customer",
+                    detail = "Prospek ${existing.ptName} disetujui menjadi Customer oleh ${auth.identifier}. Seluruh PIC dan riwayat dipertahankan.",
+                    nextFollowUpAt = null,
+                    isFollowUpDone = true,
+                    createdBy = auth.identifier,
+                    createdAt = now
+                )
+            )
+        }
+        val updated = b2bDao.getB2bCompanyById(b2bCompanyId, auth.companyId)!!
+        val activities = b2bDao.getActivitiesForB2bCompany(b2bCompanyId, auth.companyId)
+        return PortalResult.Success(updated.toB2bDomain(pics, activities))
     }
 
     suspend fun adminToggleUserAccountStatus(targetUserId: Long): PortalResult<String> {
@@ -1937,11 +2502,215 @@ class CustomerPortalRepository(
                             subject = it.subject,
                             message = it.message,
                             status = it.status,
+                            resolutionNote = it.resolutionNote,
+                            handledBy = it.handledBy,
                             createdAt = it.createdAt
                         )
                     }
                 }
             }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeStaffB2cCustomers(): Flow<List<B2cCustomerProfileRecord>> {
+        return observeAuthorizedSessionUser().flatMapLatest { auth ->
+            if (auth !is AuthorizedSessionUser.InternalStaff && auth !is AuthorizedSessionUser.Admin) {
+                flowOf(emptyList())
+            } else {
+                combine(
+                    customerDao.observeCustomersByCompany(auth.companyId),
+                    observeStaffTransactions(),
+                    observeStaffSupportTickets(),
+                    b2cActivityDao.observeAllByCompany(auth.companyId)
+                ) { customers, transactions, tickets, activities ->
+                    val txByCust = transactions.groupBy { it.customerId }
+                    val ticketsByCust = tickets.groupBy { it.customerId }
+                    val actsByCust = activities.groupBy { it.customerId }
+                    val now = clock()
+
+                    customers.map { cust ->
+                        val custTxs = txByCust[cust.id].orEmpty()
+                        val paidTxs = custTxs.filter {
+                            it.paymentStatus == PaymentStatus.PAID && it.status != TransactionStatus.CANCELLED
+                        }
+                        val paidCount = paidTxs.size
+                        val totalSpend = paidTxs.sumOf { it.totalAmount }
+                        val allItems = paidTxs.flatMap { it.items }
+                        val totalItems = allItems.sumOf { it.quantity }
+                        val productStats = allItems
+                            .groupBy { it.productName }
+                            .map { (name, items) ->
+                                B2cProductPurchaseStat(
+                                    productName = name,
+                                    quantityPurchased = items.sumOf { it.quantity },
+                                    spendIdr = items.sumOf { it.lineTotal }
+                                )
+                            }
+                            .sortedByDescending { it.quantityPurchased }
+
+                        val tier = LoyaltyTier.fromPaidOrderCount(paidCount)
+                        val (progressFraction, neededForNext) = when (tier) {
+                            LoyaltyTier.MEMBER_BARU -> (paidCount.toFloat() / 1f).coerceIn(0f, 1f) to (1 - paidCount).coerceAtLeast(0)
+                            LoyaltyTier.BRONZE -> ((paidCount - 1).toFloat() / 10f).coerceIn(0f, 1f) to (11 - paidCount).coerceAtLeast(0)
+                            LoyaltyTier.SILVER -> ((paidCount - 11).toFloat() / 20f).coerceIn(0f, 1f) to (31 - paidCount).coerceAtLeast(0)
+                            LoyaltyTier.GOLD -> 1f to 0
+                        }
+                        val lastPurchase = paidTxs.maxOfOrNull { it.transactionDate }
+                            ?: custTxs.maxOfOrNull { it.transactionDate }
+                        val daysSinceLast = lastPurchase?.let { (now - it) / DAY_MS }
+                        val segment = when {
+                            totalSpend >= 1_000_000.0 || tier == LoyaltyTier.GOLD -> B2cCustomerSegment.HIGH_VALUE
+                            paidCount >= 5 || tier == LoyaltyTier.SILVER -> B2cCustomerSegment.LOYAL
+                            daysSinceLast != null && daysSinceLast > 60L -> B2cCustomerSegment.INACTIVE
+                            paidCount == 0 && (now - cust.registeredAt) > 60L * DAY_MS -> B2cCustomerSegment.INACTIVE
+                            paidCount >= 2 -> B2cCustomerSegment.REGULAR
+                            else -> B2cCustomerSegment.NEW
+                        }
+                        val inferredCity = cust.city.ifBlank {
+                            custTxs.firstOrNull { it.shippingAddressSummary.isNotBlank() && it.shippingAddressSummary != "-" }
+                                ?.shippingAddressSummary?.split(",")?.getOrNull(2)?.trim().orEmpty()
+                        }
+
+                        B2cCustomerProfileRecord(
+                            customerId = cust.id,
+                            userId = cust.userId,
+                            customerCode = cust.customerCode.ifBlank { "CUST-B2C-${cust.id.toString().padStart(4, '0')}" },
+                            fullName = cust.fullName,
+                            email = cust.email,
+                            phone = cust.phone,
+                            whatsapp = cust.whatsapp.ifBlank { cust.phone },
+                            address = cust.address,
+                            city = inferredCity,
+                            category = cust.category.ifBlank { if (paidCount >= 2) "Repeat Buyer" else "Retail" },
+                            crmStatus = cust.crmStatus.ifBlank { "Aktif" },
+                            internalNotes = cust.internalNotes,
+                            registeredAt = cust.registeredAt,
+                            lastPurchaseAt = lastPurchase,
+                            paidOrderCount = paidCount,
+                            totalOrderCount = custTxs.size,
+                            totalSpendIdr = totalSpend,
+                            totalItemsPurchased = totalItems,
+                            favoriteProduct = productStats.firstOrNull()?.productName ?: "-",
+                            averageOrderValueIdr = if (paidCount > 0) totalSpend / paidCount else 0.0,
+                            loyaltyTier = tier,
+                            nextTierProgressFraction = progressFraction,
+                            ordersNeededForNextTier = neededForNext,
+                            segment = segment,
+                            purchasedProducts = productStats,
+                            recentOrders = custTxs,
+                            tickets = ticketsByCust[cust.id].orEmpty(),
+                            activities = actsByCust[cust.id].orEmpty().map { act ->
+                                B2cCustomerActivityRecord(
+                                    id = act.id,
+                                    customerId = act.customerId,
+                                    activityType = act.activityType,
+                                    channel = act.channel,
+                                    title = act.title,
+                                    description = act.description,
+                                    followUpAt = act.followUpAt,
+                                    isFollowUpDone = act.isFollowUpDone,
+                                    createdBy = act.createdBy,
+                                    createdAt = act.createdAt
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun observeStaffB2cDashboard(): Flow<B2cDashboardMetrics> {
+        return observeStaffB2cCustomers().map { profiles ->
+            val now = clock()
+            val thirtyDaysAgo = now - 30L * DAY_MS
+            val totalPaidOrders = profiles.sumOf { it.paidOrderCount }
+            val totalSales = profiles.sumOf { it.totalSpendIdr }
+            val aov = if (totalPaidOrders > 0) totalSales / totalPaidOrders else 0.0
+
+            val topProducts = profiles
+                .flatMap { it.purchasedProducts }
+                .groupBy { it.productName }
+                .map { (name, stats) ->
+                    B2cProductPurchaseStat(
+                        productName = name,
+                        quantityPurchased = stats.sumOf { it.quantityPurchased },
+                        spendIdr = stats.sumOf { it.spendIdr }
+                    )
+                }
+                .sortedByDescending { it.spendIdr }
+                .take(5)
+
+            val topCities = profiles
+                .groupBy { it.city.ifBlank { "Belum Terdata" } }
+                .map { (city, list) ->
+                    B2cCityMetric(
+                        city = city,
+                        customerCount = list.size,
+                        salesIdr = list.sumOf { it.totalSpendIdr }
+                    )
+                }
+                .sortedByDescending { it.salesIdr }
+                .take(5)
+
+            B2cDashboardMetrics(
+                totalCustomers = profiles.size,
+                newCustomers30d = profiles.count { it.registeredAt >= thirtyDaysAgo },
+                totalPaidOrders = totalPaidOrders,
+                totalSalesIdr = totalSales,
+                averageOrderValueIdr = aov,
+                activeCustomersCount = profiles.count { it.segment != B2cCustomerSegment.INACTIVE && it.crmStatus != "Tidak Aktif" },
+                singleOrderOrNoRepeatCount = profiles.count { it.paidOrderCount <= 1 },
+                memberBaruCount = profiles.count { it.loyaltyTier == LoyaltyTier.MEMBER_BARU },
+                bronzeCount = profiles.count { it.loyaltyTier == LoyaltyTier.BRONZE },
+                silverCount = profiles.count { it.loyaltyTier == LoyaltyTier.SILVER },
+                goldCount = profiles.count { it.loyaltyTier == LoyaltyTier.GOLD },
+                segmentCounts = B2cCustomerSegment.entries.associateWith { seg -> profiles.count { it.segment == seg } },
+                topProducts = topProducts,
+                topCities = topCities
+            )
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeStaffB2bCompanies(): Flow<List<B2bCompanyRecord>> {
+        return observeAuthorizedSessionUser().flatMapLatest { auth ->
+            if (auth !is AuthorizedSessionUser.InternalStaff && auth !is AuthorizedSessionUser.Admin) {
+                flowOf(emptyList())
+            } else {
+                b2bDao.observeAllB2bCompaniesWithRelations(auth.companyId).map { list ->
+                    list.map { rel ->
+                        rel.company.toB2bDomain(
+                            pics = rel.pics.sortedWith(compareByDescending<B2bPicEntity> { it.isPrimary }.thenBy { it.id }),
+                            activities = rel.activities.sortedByDescending { it.createdAt }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun observeStaffB2bDashboard(): Flow<B2bDashboardMetrics> {
+        return observeStaffB2bCompanies().map { companies ->
+            val activeProspects = companies.filter { !it.isArchived && !it.isCustomer }
+            val activeCustomers = companies.filter { !it.isArchived && it.isCustomer }
+            val pendingFollowUps = companies
+                .filter { !it.isArchived }
+                .flatMap { it.activities }
+                .count { it.nextFollowUpAt != null && !it.isFollowUpDone }
+            val statusCounts = B2bProspectStatuses.ALL.associateWith { st ->
+                activeProspects.count { it.prospectStatus == st }
+            }
+            B2bDashboardMetrics(
+                totalActiveProspects = activeProspects.size,
+                totalActiveCustomers = activeCustomers.size,
+                archivedCount = companies.count { it.isArchived },
+                pipelineEstimatedValueIdr = activeProspects.sumOf { it.estimatedValueIdr },
+                customerEstimatedValueIdr = activeCustomers.sumOf { it.estimatedValueIdr },
+                pendingFollowUpsCount = pendingFollowUps,
+                statusCounts = statusCounts
+            )
         }
     }
 
@@ -2162,6 +2931,66 @@ class CustomerPortalRepository(
         message = message,
         status = status,
         createdAt = createdAt
+    )
+
+    private fun B2bCompanyEntity.toB2bDomain(
+        pics: List<B2bPicEntity>,
+        activities: List<B2bActivityEntity>
+    ) = B2bCompanyRecord(
+        id = id,
+        ptName = ptName,
+        brandName = brandName,
+        industry = industry,
+        address = address,
+        city = city,
+        country = country,
+        website = website,
+        companyPhone = companyPhone,
+        companyEmail = companyEmail,
+        npwp = npwp,
+        companySize = companySize,
+        leadSource = leadSource,
+        interestedProduct = interestedProduct,
+        businessNeeds = businessNeeds,
+        estimatedValueIdr = estimatedValueIdr,
+        cooperationNotes = cooperationNotes,
+        assignedStaff = assignedStaff,
+        prospectStatus = prospectStatus,
+        lifecycleStage = lifecycleStage,
+        initialCommunicationNote = initialCommunicationNote,
+        isArchived = isArchived,
+        convertedAt = convertedAt,
+        convertedBy = convertedBy,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        pics = pics.map {
+            B2bPicRecord(
+                id = it.id,
+                b2bCompanyId = it.b2bCompanyId,
+                fullName = it.fullName,
+                jobTitle = it.jobTitle,
+                department = it.department,
+                whatsappPhone = it.whatsappPhone,
+                email = it.email,
+                relationshipNotes = it.relationshipNotes,
+                isPrimary = it.isPrimary,
+                createdAt = it.createdAt
+            )
+        },
+        activities = activities.map {
+            B2bActivityRecord(
+                id = it.id,
+                b2bCompanyId = it.b2bCompanyId,
+                activityType = it.activityType,
+                channel = it.channel,
+                summary = it.summary,
+                detail = it.detail,
+                nextFollowUpAt = it.nextFollowUpAt,
+                isFollowUpDone = it.isFollowUpDone,
+                createdBy = it.createdBy,
+                createdAt = it.createdAt
+            )
+        }
     )
 
     private fun maskEmail(email: String): String {

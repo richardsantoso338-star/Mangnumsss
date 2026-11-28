@@ -214,32 +214,68 @@ private fun StaffAdminRouteShell(
     identifier: String,
     onLogoutToStore: () -> Unit
 ) {
+    val crmMode by viewModel.crmMode.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val directory by viewModel.staffUserDirectory.collectAsStateWithLifecycle()
     val transactions by viewModel.staffTransactions.collectAsStateWithLifecycle()
     val tickets by viewModel.staffSupportTickets.collectAsStateWithLifecycle()
     val products by viewModel.companyProducts.collectAsStateWithLifecycle()
     val catalogProducts by viewModel.staffCatalogProducts.collectAsStateWithLifecycle()
+    val b2cCustomers by viewModel.staffB2cCustomers.collectAsStateWithLifecycle()
+    val b2cDashboard by viewModel.staffB2cDashboard.collectAsStateWithLifecycle()
+    val b2bCompanies by viewModel.staffB2bCompanies.collectAsStateWithLifecycle()
+    val b2bDashboard by viewModel.staffB2bDashboard.collectAsStateWithLifecycle()
+    val b2bCompanyDraft by viewModel.b2bCompanyDraft.collectAsStateWithLifecycle()
     val portalFeedback by viewModel.portalFeedback.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     StaffAndAdminShellScreen(
         isAdmin = isAdmin,
         identifier = identifier,
+        crmMode = crmMode,
         company = company,
         directory = directory,
         transactions = transactions,
         tickets = tickets,
         products = products,
         catalogProducts = catalogProducts,
+        b2cCustomers = b2cCustomers,
+        b2cDashboard = b2cDashboard,
+        b2bCompanies = b2bCompanies,
+        b2bDashboard = b2bDashboard,
+        b2bCompanyDraft = b2bCompanyDraft,
         feedback = portalFeedback,
         isBusy = isBusy,
         onDismissFeedback = viewModel::clearPortalFeedback,
+        onSelectCrmMode = viewModel::setCrmMode,
+        onToggleCrmMode = viewModel::toggleCrmMode,
         onCreateTransaction = viewModel::staffCreateTransaction,
         onUpdateTransaction = viewModel::staffUpdateTransaction,
         onConfirmPayment = viewModel::staffConfirmVerifiedPayment,
         onUpdateCatalogProduct = viewModel::staffUpdateCatalogProduct,
         onUpdateTicketStatus = viewModel::staffUpdateSupportTicketStatus,
+        onUpdateB2cProfile = viewModel::staffUpdateB2cCustomerProfile,
+        onAddB2cActivity = viewModel::staffAddB2cCustomerActivity,
+        onToggleB2cFollowUp = viewModel::staffToggleB2cFollowUpDone,
+        onSaveB2bDraft = { draft -> viewModel.saveB2bCompanyDraft(draft, identifier) },
+        onClearB2bDraft = viewModel::clearB2bCompanyDraft,
+        onCreateB2bCompany = { input, onCreated ->
+            viewModel.staffCreateB2bCompany(input) { onCreated() }
+        },
+        onUpdateB2bCompany = { id, input ->
+            viewModel.staffUpdateB2bCompany(id, input)
+        },
+        onUpdateB2bStatus = viewModel::staffUpdateB2bProspectStatus,
+        onAddB2bPic = { id, pic ->
+            viewModel.staffAddB2bPic(id, pic)
+        },
+        onDeleteB2bPic = viewModel::staffDeleteB2bPic,
+        onAddB2bActivity = viewModel::staffAddB2bActivity,
+        onToggleB2bFollowUp = viewModel::staffToggleB2bFollowUpDone,
+        onArchiveB2bCompany = viewModel::staffArchiveB2bCompany,
+        onConvertB2bToCustomer = { id ->
+            viewModel.staffConvertB2bProspectToCustomer(id)
+        },
         onToggleUserStatus = viewModel::adminToggleUserStatus,
         onUpdateCompanySettings = viewModel::adminUpdateCompanySettings,
         onCreateInternalStaff = viewModel::adminCreateInternalStaff,
