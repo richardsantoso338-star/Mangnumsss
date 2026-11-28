@@ -1056,6 +1056,11 @@
         return migrated;
       }
 
+      resetToDefaultSeed() {
+        localStorage.removeItem(DB_KEY);
+        this.data = this.load();
+      }
+
       migrateSchema(d) {
         if (!Array.isArray(d.products) || d.products.length === 0) d.products = JSON.parse(JSON.stringify(INITIAL_PRODUCTS));
         if (!Array.isArray(d.users) || d.users.length === 0) d.users = JSON.parse(JSON.stringify(INITIAL_USERS));
@@ -3281,6 +3286,10 @@
             </nav>
 
             <div class="flex items-center gap-2 sm:gap-3">
+              <button onclick="if(confirm('Reset dan muat ulang seluruh data demo CRM?')) { db.resetToDefaultSeed(); showToast('Data demo berhasil dimuat ulang!', 'success'); renderApp(); }" class="hidden sm:flex items-center gap-1.5 bg-neutral-900 hover:bg-neutral-800 text-emerald-400 border border-emerald-500/30 text-xs font-bold py-2 px-3 rounded-xl transition shadow" title="Reset & Isi Ulang Data Demo">
+                <span>⚡</span>
+                <span class="hidden lg:inline">Reset Demo</span>
+              </button>
               <button onclick="showExportCodeModal()" class="hidden sm:flex items-center gap-1.5 bg-neutral-900 hover:bg-neutral-800 text-amber-400 border border-amber-500/30 text-xs font-bold py-2 px-3 rounded-xl transition shadow">
                 <span>📋</span>
                 <span class="hidden lg:inline">Salin Kode HP</span>
